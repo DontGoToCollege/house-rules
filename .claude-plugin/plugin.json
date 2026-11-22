@@ -1,0 +1,9 @@
+{
+  "name": "house-rules",
+  "version": "0.1.0",
+  "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, and a project status line.",
+  "author": {
+    "name": "DontGoToCollege"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "house-rules",
+  "description": "The house-rules plugin for Claude Code.",
+  "owner": { "name": "DontGoToCollege", "url": "https://github.com/DontGoToCollege" },
+  "plugins": [
+    {
+      "name": "house-rules",
+      "description": "On-demand recipe skills, a pre-push privacy check, a block on fake keyboard/mouse input, and a project status line.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

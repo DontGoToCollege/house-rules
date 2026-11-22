@@ -1,0 +1,28 @@
+# house-rules
+
+A Claude Code plugin that keeps Claude's standing instructions short. Recipes that only some chats need live here as skills that load on demand, and rules a script can check are enforced by hooks, so neither has to sit in `CLAUDE.md` and cost tokens in every chat.
+
+## What's in it
+
+- **Skills** (Claude loads one only when the task needs it):
+  - `new-project`: folder, GitHub repo, README and LICENSE for a new project.
+  - `release`: version numbers, archived builds and GitHub Releases.
+  - `pc-testing`: how to test an app on a PC someone is still using, without touching their keyboard, mouse or windows.
+- **Push check:** before any `git push`, it scans the changes being sent for things that shouldn't go public: private keys, API tokens, password values, email addresses (GitHub noreply addresses are fine), home-network IP addresses and personal folder paths. If it finds any, the push is stopped and Claude is told what and where.
+- **Input block:** stops commands that would send real keystrokes or mouse clicks, or pull a window to the front (SendKeys, SendInput, SetForegroundWindow and the like), plus computer-use tools, unless the file `~/.claude/stepped-away` is less than 12 hours old (created once the person has agreed to step away).
+- **Status line:** under the prompt, shows the current project, its last release and how many commits are unreleased, unpushed or uncommitted.
+
+A false match can be let through by adding `# push-check:ok` or `# input-check:ok` to the command, after checking it by hand.
+
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add DontGoToCollege/house-rules
+/plugin install house-rules@house-rules
+```
+
+## License
+
+MIT: free for anyone to use, change and share. See [LICENSE](LICENSE).
