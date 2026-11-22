@@ -11,6 +11,7 @@ const LEAKS: [string, RegExp][] = [
 ]
 const PUSH = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+push\b/
 const PUSH_OK = 'push-check:ok'
+const CD = /(?:^|&&|;|\|\|)\s*(?:cd|Set-Location|sl)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 // --- input that would land in the owner's front window ---------------------
@@ -35,7 +36,7 @@ async function git($: EngineInterface, cwd: string, ...args: string[]) {
 async function pushDir($: EngineInterface, command: string) {
   const before = command.slice(0, command.search(PUSH))
   const dashC = command.match(PUSH)?.[2]
-  const cds = [...before.matchAll(/(?:^|&&|;|\|\|)\s*(?:cd|Set-Location|sl)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)]
+  const cds = [...before.matchAll(CD)]
   const base = await $.session.cwd()
   const dir = dashC ?? cds.at(-1)?.[1]
   if (!dir) return base
@@ -44,6 +45,9 @@ async function pushDir($: EngineInterface, command: string) {
 }
 
 async function pushCheck($: EngineInterface, command: string) {
+  // The check runs before the command does, so a commit or reset earlier in the same command would go unchecked.
+  const before = command.slice(0, command.search(PUSH)).replace(CD, '').replace(/[\s;&|]+/g, '')
+  if (before) return `house-rules checks what a push sends before the command runs, so run \`git push\` as its own command (a \`cd\` before it is fine), after the commit.`
   const cwd = await pushDir($, command)
   const upstream = await git($, cwd, 'rev-parse', '--abbrev-ref', '@{u}')
   const diff = await git($, cwd, 'diff', '-U0', '--no-color', '--no-ext-diff', upstream ? '@{u}' : EMPTY_TREE, 'HEAD')
