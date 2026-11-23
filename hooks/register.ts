@@ -1,4 +1,4 @@
-import type { Register, EngineInterface } from 'claude-code'
+import type { Register, EngineInterface, ToolCallResult } from 'claude-code'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -20,6 +20,14 @@ const COMPUTER_USE = /^mcp__(computer-use|remote-devices)__computer/
 const INPUT_OK = 'input-check:ok'
 const AWAY_MS = 12 * 3600 * 1000
 const INPUT_DENY = `house-rules blocked this: it would send real keyboard/mouse input or take focus, and the owner hasn't said they've stepped away. Load the pc-testing skill: drive the app through PostMessage/UI Automation instead, or ask through the question box whether they'll step away (then create ~/.claude/stepped-away). A false match, like a search for the word? Add \`# ${INPUT_OK}\` to the command.`
+
+// --- a project app taking the owner's focus (warn only) ---------------------
+const FG_RECENT_MS = 5000 // a test app's window often shows a few seconds after the command that started it
+const FG_STALE_MS = 120000
+let fgPid = 0
+let running = 0
+let lastEnd = 0
+let stolen: { exe: string; at: number } | undefined
 
 let home: string | undefined
 
@@ -77,6 +85,34 @@ async function isAway($: EngineInterface) {
   return Date.now() - (await $.fs.stat(flag)).mtimeMs < AWAY_MS
 }
 
+// One watcher per session reports each foreground change, so no tool call waits on it.
+async function watchForeground($: EngineInterface) {
+  const env = await $.process.hookEnv()
+  const projects = `${home}/Music/Claude/Projects/`.toLowerCase()
+  const argv = ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', `${env.CLAUDE_PLUGIN_ROOT}/hooks/fg-watch.ps1`, env.CLAUDE_PID ?? '0']
+  let buf = ''
+  for await (const piece of $.process.spawn({ argv })) {
+    if (piece.stream !== 'stdout') continue
+    const lines = (buf + piece.text).split('\n')
+    buf = lines.pop() ?? ''
+    for (const line of lines) {
+      const [pid, exe = ''] = line.trim().split('\t')
+      const recent = running > 0 || Date.now() - lastEnd < FG_RECENT_MS
+      if (recent && Number(pid) !== fgPid && exe.replace(/\\/g, '/').toLowerCase().startsWith(projects)) stolen = { exe, at: Date.now() }
+      fgPid = Number(pid)
+    }
+  }
+}
+
+async function focusWarning($: EngineInterface, ran: ToolCallResult): Promise<ToolCallResult> {
+  const s = stolen
+  if (!s || ran.deny !== undefined) return ran
+  stolen = undefined
+  if (Date.now() - s.at > FG_STALE_MS || (await isAway($).catch(() => true))) return ran // never throw here: the .catch below would re-run the tool
+  return { ...ran, context: [...(ran.context ?? []), `house-rules: the foreground window moved to ${s.exe} (a project app) during or just after your last command, so it most likely took the owner's focus: what they type now goes there. Send nothing to that window and don't activate it again; drive the app through its test mode instead (pc-testing skill, "Background test mode"). If the owner switched to it themselves, ignore this.`] }
+}
+
 // Status line: project · last release (+unreleased) · unpushed · uncommitted
 async function refresh($: EngineInterface) {
   const cwd = await $.session.cwd()
@@ -100,16 +136,18 @@ async function refresh($: EngineInterface) {
 export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     if (COMPUTER_USE.test(e.tool) && !(await isAway($))) return { deny: INPUT_DENY }
-    if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return next(e)
+    if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return focusWarning($, await next(e))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
       if (reason) return { deny: reason }
     }
-    const ran = await next(e)
+    running++
+    let ran: ToolCallResult
+    try { ran = await next(e) } finally { running--; lastEnd = Date.now() }
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})
-    return ran
+    return focusWarning($, ran)
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: `house-rules: its check failed, so this was stopped. Check by hand, then re-run with \`# ${PUSH_OK}\` or \`# ${INPUT_OK}\` added.` },
   )
@@ -119,6 +157,7 @@ export const register: Register = on => {
     const r = await $.process.run(['cmd', '/c', 'echo %USERPROFILE%'])
     home = r.exitCode === 0 ? r.stdout.trim().replace(/\\/g, '/') : undefined
     refresh($).catch(() => {})
+    if (home) void watchForeground($).catch(() => {}) // home is only found on Windows
     return ran
   })
 

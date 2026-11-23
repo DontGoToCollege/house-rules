@@ -10,6 +10,7 @@ A Claude Code plugin that keeps Claude's standing instructions short. Recipes th
   - `pc-testing`: how to test an app on a PC someone is still using, without touching their keyboard, mouse or windows.
 - **Push check:** before any `git push`, it scans the changes being sent for things that shouldn't go public: private keys, API tokens, password values, email addresses (GitHub noreply addresses are fine), home-network IP addresses and personal folder paths. If it finds any, the push is stopped and Claude is told what and where.
 - **Input block:** stops commands that would send real keystrokes or mouse clicks, or pull a window to the front (SendKeys, SendInput, SetForegroundWindow and the like), plus computer-use tools, unless the file `~/.claude/stepped-away` is less than 12 hours old (created once the person has agreed to step away).
+- **Focus warning** (Windows): if a program from the person's `Music\Claude\Projects` folder takes the foreground window during or just after one of Claude's commands, Claude is told it probably took the person's focus and should use the app's test mode instead. It only warns, never blocks, and stays quiet while `~/.claude/stepped-away` is in effect.
 - **Status line:** under the prompt, shows the current project, its last release and how many commits are unreleased, unpushed or uncommitted.
 
 A false match can be let through by adding `# push-check:ok` or `# input-check:ok` to the command, after checking it by hand.
