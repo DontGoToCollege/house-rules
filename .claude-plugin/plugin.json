@@ -1,6 +1,6 @@
 {
   "name": "house-rules",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, a focus-theft warning, and a project status line.",
   "author": {
     "name": "DontGoToCollege"
