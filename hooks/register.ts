@@ -131,6 +131,36 @@ async function focusWarning($: EngineInterface, ran: ToolCallResult): Promise<To
   return { ...ran, context: [...(ran.context ?? []), `house-rules: the foreground window moved to ${s.exe} (a project app) during or just after your last command, so it most likely took the owner's focus: what they type now goes there. Send nothing to that window and don't activate it again; drive the app through its test mode instead (pc-testing skill, "Background test mode"). If the owner switched to it themselves, ignore this.`] }
 }
 
+// --- a chat outside every project folder (opt-in tracking) -----------------
+// Such a chat isn't synced or flagged for backup. On its first prompt Claude gets the project names so it can join
+// an existing one, or ask the owner (question box) before turning new project work into a project.
+const HUMAN = ['composer', 'sdk', 'bridge']
+let projectNudged = false
+
+function projectOf(cwd: string, projects: string) {
+  const path = winPath(cwd.replace(/\\/g, '/')).toLowerCase()
+  return path.startsWith(`${projects.toLowerCase()}/`) ? path.slice(projects.length + 1).split('/')[0] || undefined : undefined
+}
+
+async function folderNames($: EngineInterface, dir: string) {
+  const entries = await $.fs.list(dir).catch(() => [])
+  return entries.filter(e => e.kind === 'dir' && !e.name.startsWith('.') && !e.name.startsWith('_')).map(e => e.name)
+}
+
+async function projectNudge($: EngineInterface) {
+  if (!home) return undefined
+  const projects = `${home}/Music/Claude/Projects`
+  if (projectOf(await $.session.cwd(), projects) !== undefined) return undefined
+  // Folders here, plus projects whose chats come from other computers (claude-chats keeps one folder per project).
+  const names = [...new Set([...(await folderNames($, projects)), ...(await folderNames($, `${home}/.claude/claude-chats`))])].sort()
+  return [
+    `house-rules: this chat isn't in a project folder (Projects\\<Project>), so it isn't tracked: its chats don't sync through claude-chats and the band doesn't flag its GitHub backup. That's right for one-off questions, troubleshooting and personal things: say nothing about it then.`,
+    `Existing projects: ${names.join(', ')}.`,
+    `If this request is work on one of them, move the session into its folder with change_directory (gh repo clone it into Projects first if it isn't on this computer and isn't hands-off).`,
+    `If it matches none but looks like real project work the owner will come back to (an app, script, mod, site or tool being built or kept up), ask once through the question box whether to make it a project. Only on a yes: agree a folder name with the owner that isn't a hands-off repo (the rules list them, such as AutoHotkey; never clone, touch or reuse those), follow the new-project skill, and move the session into the new folder; from then on its chats sync and the band tracks its backup. On a no, or no answer, carry on here and don't ask again in this chat.`,
+  ].join('\n')
+}
+
 // Status line: project · last release (+unreleased) · unpushed · uncommitted
 async function refresh($: EngineInterface) {
   const cwd = await $.session.cwd()
@@ -169,6 +199,13 @@ export const register: Register = on => {
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: `house-rules: its check failed, so this was stopped. Check by hand, then re-run with \`# ${PUSH_OK}\` or \`# ${INPUT_OK}\` added.` },
   )
+
+  on('prompt.submit', async ($, e, next) => {
+    if (projectNudged || e.command || e.isMeta || !HUMAN.includes(e.origin.kind)) return next(e)
+    projectNudged = true
+    const line = await projectNudge($).catch(() => undefined)
+    return next(line ? { ...e, context: [...(e.context ?? []), line] } : e)
+  })
 
   on('session.start', async ($, e, next) => {
     const ran = await next(e)
