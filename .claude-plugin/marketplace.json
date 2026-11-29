@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "house-rules",
-      "description": "On-demand recipe skills, a pre-push privacy check, a block on fake keyboard/mouse input, a focus-theft warning, and a project status line.",
+      "description": "On-demand recipe skills, a pre-push privacy check, a block on fake keyboard/mouse input, a focus-theft warning, a project status line, and chat sync between computers.",
       "source": "./",
       "category": "productivity"
     }

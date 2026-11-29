@@ -13,6 +13,9 @@ const PUSH = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+push\b/
 const PUSH_OK = 'push-check:ok'
 const CD = /(?:^|&&|;|\|\|)\s*(?:cd|Set-Location|sl)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+// The chat-sync repo holds whole transcripts, so its pushes skip the check, but only while GitHub says it's private.
+const CHATS_REPO = 'DontGoToCollege/claude-chats'
+const CHATS_URL = /github\.com[:/]DontGoToCollege\/claude-chats(\.git)?\/?$/i
 
 // --- input that would land in the owner's front window ---------------------
 const FAKE_INPUT = /\b(SendKeys|SendWait|SendInput|keybd_event|mouse_event|SetCursorPos|SetForegroundWindow|AppActivate|pyautogui|nircmd)\b/i
@@ -57,6 +60,7 @@ async function pushCheck($: EngineInterface, command: string) {
   const before = command.slice(0, command.search(PUSH)).replace(CD, '').replace(/[\s;&|]+/g, '')
   if (before) return `house-rules checks what a push sends before the command runs, so run \`git push\` as its own command (a \`cd\` before it is fine), after the commit.`
   const cwd = await pushDir($, command)
+  if (await isChatsRepo($, cwd)) return undefined
   const upstream = await git($, cwd, 'rev-parse', '--abbrev-ref', '@{u}')
   const diff = await git($, cwd, 'diff', '-U0', '--no-color', '--no-ext-diff', upstream ? '@{u}' : EMPTY_TREE, 'HEAD')
   if (diff === undefined) return `house-rules couldn't read what this push sends (from ${cwd}). Check it by hand, then add \`# ${PUSH_OK}\` to the command.`
@@ -76,6 +80,20 @@ async function pushCheck($: EngineInterface, command: string) {
     ...hits.map(h => `- ${h}`),
     `Remove it (and from history if it was committed), or if every hit is harmless, tell the owner and re-run with \`# ${PUSH_OK}\` added.`,
   ].join('\n')
+}
+
+async function isChatsRepo($: EngineInterface, cwd: string) {
+  if (!CHATS_URL.test((await git($, cwd, 'remote', 'get-url', 'origin')) ?? '')) return false
+  const r = await $.process.run(['gh', 'repo', 'view', CHATS_REPO, '--json', 'isPrivate', '-q', '.isPrivate'], { timeoutMs: 20000 })
+  return r.exitCode === 0 && r.stdout.trim() === 'true'
+}
+
+// Chat sync (Sync-ClaudeChats.ps1), started so that it lets go: a sync begun as a chat closes still finishes.
+async function syncChats($: EngineInterface) {
+  const env = await $.process.hookEnv()
+  await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+    "Start-Process powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + [char]34 + $env:CHATS_SYNC + [char]34)"],
+    { env: { CHATS_SYNC: `${env.CLAUDE_PLUGIN_ROOT}/hooks/Sync-ClaudeChats.ps1` }, timeoutMs: 20000 })
 }
 
 async function isAway($: EngineInterface) {
@@ -158,12 +176,19 @@ export const register: Register = on => {
     home = r.exitCode === 0 ? r.stdout.trim().replace(/\\/g, '/') : undefined
     refresh($).catch(() => {})
     if (home) void watchForeground($).catch(() => {}) // home is only found on Windows
+    if (home) syncChats($).catch(() => {})
     return ran
   })
 
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
     refresh($).catch(() => {})
+    if (home) syncChats($).catch(() => {})
     return ran
+  })
+
+  on('session.end', async ($, e, next) => {
+    if (home) await syncChats($).catch(() => {})
+    return next(e)
   })
 }
