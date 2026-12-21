@@ -10,6 +10,8 @@ A Claude Code plugin that keeps Claude's standing instructions short. Recipes th
   - `parallel-work`: running two or three subagents at once, each in its own copy of the project, and joining their work into one release.
   - `pc-testing`: how to test an app on a PC someone is still using, without touching their keyboard, mouse or windows.
 - **Push check:** before any `git push`, it scans the changes being sent for things that shouldn't go public: private keys, API tokens, password values, email addresses (GitHub noreply addresses are fine), home-network IP addresses and personal folder paths. If it finds any, the push is stopped and Claude is told what and where. The one exception is the chat-sync repo below, and only while GitHub reports it as private.
+- **Hands-off repos:** list repos Claude must leave alone in `~/.claude/CLAUDE.md`, as `owner/name` in backticks on a line that says "hands-off". Claude is then stopped from cloning, pushing to, releasing or editing them (on GitHub or in a local copy). Reading them is fine. It checks git, gh and file edits, not other shell commands.
+- **Visibility block:** stops a command that would switch a repo between public and private until you have said yes.
 - **Input block:** stops commands that would send real keystrokes or mouse clicks, or pull a window to the front (SendKeys, SendInput, SetForegroundWindow and the like), plus computer-use tools, unless the file `~/.claude/stepped-away` is less than 12 hours old (created once the person has agreed to step away).
 - **Focus warning** (Windows): if a program from the person's `Music\Claude\Projects` folder takes the foreground window during or just after one of Claude's commands, Claude is told it probably took the person's focus and should use the app's test mode instead. It only warns, never blocks, and stays quiet while `~/.claude/stepped-away` is in effect.
 - **Chat sync** (Windows): when a chat starts, after each reply and when it closes, `hooks/Sync-ClaudeChats.ps1` syncs Claude Code's chats for folders under `Music\Claude\Projects` with a private GitHub repo (`DontGoToCollege/claude-chats`), so `claude --resume` in a project folder lists that project's chats from every computer. It runs hidden in the background, does nothing offline, never syncs memory folders, never deletes a chat, and keeps only the current snapshot in the repo. For anyone without access to that repo it quietly does nothing.
@@ -18,7 +20,7 @@ A Claude Code plugin that keeps Claude's standing instructions short. Recipes th
 - **Several subagents, one release:** when two or more subagents in a chat have changed a project since its last release, the next release is stopped once until their changes have been reviewed together. Claude is also reminded which pieces of work are worth a subagent and which aren't.
 - **Status line:** under the prompt, shows the current project, its last release and how many commits are unreleased, unpushed or uncommitted.
 
-A false match can be let through by adding `# push-check:ok`, `# input-check:ok`, `# overlap-check:ok` or `# joint-review:ok` to the command, after checking it by hand.
+A false match can be let through by adding `# push-check:ok`, `# hands-off-check:ok`, `# visibility-check:ok`, `# input-check:ok`, `# overlap-check:ok` or `# joint-review:ok` to the command, after checking it by hand.
 
 ## Install
 

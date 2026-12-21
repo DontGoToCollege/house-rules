@@ -17,6 +17,15 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const CHATS_REPO = 'DontGoToCollege/claude-chats'
 const CHATS_URL = /github\.com[:/]DontGoToCollege\/claude-chats(\.git)?\/?$/i
 
+// --- repos that are not Claude's to change, and who can see a repo ---------
+// The hands-off list is read from the owner's CLAUDE.md, never written here: this repo is public and some of those aren't.
+const HANDS_OK = 'hands-off-check:ok'
+const VIS_OK = 'visibility-check:ok'
+const GIT_CHANGE = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+(commit|push|pull|add|rm|mv|reset|restore|checkout|switch|merge|rebase|revert|cherry-pick|apply|am|stash|clean|tag|branch\s+-[dDmM])\b/
+const GIT_REMOTE = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+(clone|push|remote\s+(add|set-url))\b/
+const GH_CHANGE = /\bgh\s+(repo\s+(clone|edit|delete|rename|archive|unarchive|fork|sync)|(issue|pr|release|label)\s+(create|edit|delete|close|reopen|comment|merge|upload)|(secret|variable)\s+(set|delete)|workflow\s+(run|enable|disable)|api\b[^\n;&|]*\s((-X|--method)[\s=]*(POST|PATCH|PUT|DELETE)|-[fF]\s|--(raw-)?field|--input))\b/
+const VISIBILITY = /\bgh\s+repo\s+edit\b[^\n;&|]*--visibility|\bgh\s+api\b(?=[^\n;&|]*repos\/)[^\n;&|]*[\s"'](private|visibility)=/i
+
 // --- input that would land in the owner's front window ---------------------
 const FAKE_INPUT = /\b(SendKeys|SendWait|SendInput|keybd_event|mouse_event|SetCursorPos|SetForegroundWindow|AppActivate|pyautogui|nircmd)\b/i
 const COMPUTER_USE = /^mcp__(computer-use|remote-devices)__computer/
@@ -86,6 +95,57 @@ async function isChatsRepo($: EngineInterface, cwd: string) {
   if (!CHATS_URL.test((await git($, cwd, 'remote', 'get-url', 'origin')) ?? '')) return false
   const r = await $.process.run(['gh', 'repo', 'view', CHATS_REPO, '--json', 'isPrivate', '-q', '.isPrivate'], { timeoutMs: 20000 })
   return r.exitCode === 0 && r.stdout.trim() === 'true'
+}
+
+// `owner/name` entries in backticks on any CLAUDE.md line that says "hands-off".
+async function handsOff($: EngineInterface) {
+  if (!home) return []
+  const md = String(await $.fs.read(`${home}/.claude/CLAUDE.md`).catch(() => ''))
+  return md.split('\n').filter(l => /hands[- ]off/i.test(l)).flatMap(l => [...l.matchAll(/`([\w.-]+\/[\w.-]+)`/g)].map(m => m[1]!))
+}
+
+const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const namesRepo = (text: string, repo: string) => new RegExp(`${reEsc(repo)}(?![\\w-])`, 'i').test(text)
+
+async function originOf($: EngineInterface, dir: string) {
+  return (await git($, dir, 'remote', 'get-url', 'origin').catch(() => undefined)) ?? '' // no such folder yet: nothing to protect
+}
+
+const handsOffDeny = (repo: string) => `house-rules blocked this: ${repo} is on the owner's hands-off list in CLAUDE.md, so it isn't changed, cloned, pushed to or released. Reading it is fine. If the owner brings it into the setup, take it off that list.`
+
+// A file edit inside a local clone of a hands-off repo.
+async function handsOffFile($: EngineInterface, path: string) {
+  const repos = await handsOff($)
+  if (!repos.length) return undefined
+  let dir = path.replace(/\\/g, '/').replace(/\/[^/]*$/, '')
+  while (dir.includes('/') && !(await $.fs.exists(dir))) dir = dir.replace(/\/[^/]*$/, '')
+  const origin = await originOf($, dir)
+  const hit = repos.find(r => namesRepo(origin, r))
+  return hit ? handsOffDeny(hit) : undefined
+}
+
+// shortcut: judges git and gh commands only; a plain shell delete or overwrite inside such a clone gets through.
+async function repoGuard($: EngineInterface, raw: string) {
+  const command = raw.replace(/[\\`]\r?\n/g, ' ') // continued lines are one command
+  if (!/\b(git|gh)\b/.test(command)) return undefined
+  if (VISIBILITY.test(command) && !command.includes(VIS_OK))
+    return `house-rules blocked this: it changes who can see a repo, which needs the owner's yes. Ask through the question box, naming the repo and public or private; after a yes, re-run with \`# ${VIS_OK}\` added.`
+  if (command.includes(HANDS_OK)) return undefined
+  const repos = await handsOff($)
+  if (!repos.length) return undefined
+  const falseMatch = ` A false match? Add \`# ${HANDS_OK}\` to the command.`
+  // named in the command: `owner/name`, or the bare name right after `gh repo <verb>`
+  for (const part of command.split(/&&|\|\||[;|\n]/)) {
+    if (!GIT_REMOTE.test(part) && !GH_CHANGE.test(part)) continue
+    const hit = repos.find(r => namesRepo(part, r) || new RegExp(`\\bgh\\s+repo\\s+\\w+\\s+["']?${reEsc(r.split('/')[1]!)}(?![\\w./-])`, 'i').test(part))
+    if (hit) return handsOffDeny(hit) + falseMatch
+  }
+  // or run from inside a local clone of one
+  const re = GIT_CHANGE.test(command) ? GIT_CHANGE : GH_CHANGE.test(command) ? GH_CHANGE : undefined
+  if (!re) return undefined
+  const origin = await originOf($, await pushDir($, command.replace(/\r?\n/g, ';'), re))
+  const hit = repos.find(r => namesRepo(origin, r))
+  return hit ? handsOffDeny(hit) + falseMatch : undefined
 }
 
 // Chat sync (Sync-ClaudeChats.ps1), started so that it lets go: a sync begun as a chat closes still finishes.
@@ -530,9 +590,16 @@ export const register: Register = on => {
       waitAsked = true; watcherArmed = false
       return { ...ran, context: [...(ran.context ?? []), WAIT_RULE] }
     }
+    if (e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') {
+      const a = e as { file_path?: unknown; notebook_path?: unknown }
+      const reason = await handsOffFile($, String(a.file_path ?? a.notebook_path ?? ''))
+      if (reason) return { deny: reason }
+    }
     if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return subNudge(await focusWarning($, await next(e)))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
+    const guarded = await repoGuard($, command)
+    if (guarded) return { deny: guarded }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
       if (reason) return { deny: reason }
