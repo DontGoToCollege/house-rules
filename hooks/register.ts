@@ -40,13 +40,13 @@ const winPath = (p: string) => p.replace(/^\/([a-zA-Z])\//, '$1:/')
 
 async function git($: EngineInterface, cwd: string, ...args: string[]) {
   const r = await $.process.run(['git', ...args], { cwd, timeoutMs: 20000 })
-  return r.exitCode === 0 ? r.stdout.trim() : undefined
+  return r.exitCode === 0 ? r.stdout.trimEnd() : undefined // trimEnd: `status --porcelain` lines start with a space
 }
 
-// The folder a push runs in: `git -C <dir>`, else the last `cd <dir>` before it, else the session's.
-async function pushDir($: EngineInterface, command: string) {
-  const before = command.slice(0, command.search(PUSH))
-  const dashC = command.match(PUSH)?.[2]
+// The folder a push (or another git step) runs in: `git -C <dir>`, else the last `cd <dir>` before it, else the session's.
+async function pushDir($: EngineInterface, command: string, re = PUSH) {
+  const before = command.slice(0, command.search(re))
+  const dashC = command.match(re)?.[2]
   const cds = [...before.matchAll(CD)]
   const base = await $.session.cwd()
   const dir = dashC ?? cds.at(-1)?.[1]
@@ -195,8 +195,299 @@ function asksToWait(text: string) {
   return text.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
 }
 
+// --- two chats, one folder (owner's rule: the chat that releases ships both) -------------------
+// Ledger: at each turn's start (main loop and subagents) a snapshot of the repo's diff; at its end, files whose diff
+// changed and that the turn itself touched (an edit's path, or the path/name in a command) go in
+// <git dir>/claude-work/<session>.json with their hunks' new-side lines and identifiers.
+// Gate: a release step (publish.ps1, gh release create, a commit carrying another chat's file) checks the other chats'
+// ledgers against this chat's work, and only where the code really meets asks for a joint review first.
+const PUBLISH = /(?:^|[;&|\n]|\b(?:pwsh|powershell)(?:\.exe)?\s(?:[^;&|\n]*\s)?)\s*(?:&\s*)?["']?(?:[^\s"';&|]*[\\/])?publish\.ps1\b|\bgh\s+release\s+create\b/i
+const COMMIT = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+commit\b/
+const COMMIT_ALL = /\bgit\s+add\b|\bcommit\b[^;&|\n]*\s(?:-[A-Za-z]*a[A-Za-z]*|--all)\b/ // staged after the check runs
+const OVERLAP_OK = 'overlap-check:ok'
+const NEAR = 20      // hunks this many lines apart still touch the same code
+const COMMON = 5     // an identifier in more files than this is everyday code (ToString), not a link between two pieces of work
+const WHOLE = 1e9    // end line of a new or binary file: all of it
+const LEDGER_MS = 7 * 24 * 3600 * 1000
+const EDITS = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit']
+type Hunk = { start: number; end: number; hash: string }
+type Change = { hunks: Hunk[]; ids: string[]; at: number }
+type Files = Record<string, Change>
+type Ledger = { session: string; title?: string; updated: number; files: Files }
+type Dirty = Map<string, { hash: string; hunks: (Hunk & { text: string })[] }>
+type Repo = { top: string; work: string }
+type Loop = { paths: Set<string>; commands: string[]; ready: Promise<{ repo: Repo; before: Dirty } | undefined> }
+const loops = new Map<string, Loop>()
+let ledgerLock: Promise<void> = Promise.resolve()
+let firstPrompt = ''
+
+const lower = (p: string) => winPath(p.replace(/\\/g, '/')).toLowerCase()
+function fnv(s: string) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return (h >>> 0).toString(16)
+}
+
+// `git diff -U0` → per file, its hunks: new-side lines, the +/- text and its hash (line numbers left out, so a hunk keeps its hash when lines above it move).
+function parseDiff(diff: string) {
+  const files = new Map<string, (Hunk & { text: string })[]>()
+  let from = '', file = '', hunk: (Hunk & { text: string }) | undefined
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) { hunk = undefined; continue }
+    if (!hunk && line.startsWith('--- ')) { from = line.slice(4).replace(/^a\//, ''); continue }
+    if (!hunk && line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? from : line.slice(6); files.set(file, []); continue }
+    const m = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/)
+    if (m) {
+      const c = Math.max(1, Number(m[1])), d = m[2] === undefined ? 1 : Number(m[2])
+      hunk = { start: c, end: d ? c + d - 1 : c, hash: '', text: '' }
+      files.get(file)?.push(hunk)
+    } else if (hunk && (line[0] === '+' || line[0] === '-')) hunk.text += line + '\n'
+  }
+  for (const hunks of files.values()) for (const h of hunks) h.hash = fnv(h.text)
+  return files
+}
+
+// Words that look like code: CamelCase, snake_case, dotted names, and quoted string ids.
+function idsOf(text: string) {
+  const out = new Set<string>()
+  for (const [w] of text.matchAll(/[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/g))
+    for (const p of [w, ...w.split('.')]) if (p.length >= 4 && (p.includes('.') || /[a-z][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(p))) out.add(p)
+  for (const [, q] of text.matchAll(/["'`]([A-Za-z_][\w.-]{3,})["'`]/g)) out.add(q)
+  return [...out].slice(0, 400)
+}
+
+const near = (a: Hunk, b: Hunk) => a.start - NEAR <= b.end && b.start - NEAR <= a.end
+const span = (h: Hunk) => h.end >= WHOLE ? 'the whole file' : h.start === h.end ? `line ${h.start}` : `lines ${h.start}-${h.end}`
+
+// Where two chats' work meets: hunks within NEAR lines in a shared file, or an uncommon identifier one changed that the
+// other changed too, or that sits in one of the other's files (shared files left out there: every name in them would match).
+function overlap(a: Files, b: Files, where: Map<string, Set<string>>) {
+  const shared = Object.keys(a).filter(f => f in b)
+  const ranges = shared.flatMap(f => a[f].hunks.flatMap(x => b[f].hunks.filter(y => near(x, y)).map(y => `${f}: ${span(x)} (this chat) and ${span(y)} (other chat)`)))
+  const idsA = new Set(Object.values(a).flatMap(c => c.ids)), idsB = new Set(Object.values(b).flatMap(c => c.ids))
+  const inFiles = (id: string, side: Files) => [...(where.get(id) ?? [])].some(f => f in side && !shared.includes(f))
+  const links = [...new Set([...idsA, ...idsB])].filter(id => (where.get(id)?.size ?? 0) <= COMMON &&
+    ((idsA.has(id) && (idsB.has(id) || inFiles(id, b))) || (idsB.has(id) && inFiles(id, a))))
+  const involved = [...new Set([...shared, ...[a, b].flatMap(side => Object.keys(side).filter(f =>
+    side[f].ids.some(id => links.includes(id)) || links.some(id => where.get(id)?.has(f))))])]
+  return { shared, ranges, links, involved }
+}
+
+// A ledger's hunks moved to where the same text sits in the diff now (kept as recorded when it has changed since).
+function refreshed(files: Files, now: Dirty): Files {
+  return Object.fromEntries(Object.entries(files).map(([f, c]) => [f, { ...c, hunks: c.hunks.map(h => now.get(f)?.hunks.find(n => n.hash === h.hash) ?? h).map(({ start, end, hash }) => ({ start, end, hash })) }]))
+}
+
+async function projectRepo($: EngineInterface, cwd: string): Promise<Repo | undefined> {
+  if (!home) return undefined
+  const [top, gitDir] = (await git($, cwd, 'rev-parse', '--show-toplevel', '--absolute-git-dir'))?.split('\n') ?? []
+  if (!top || !gitDir || projectOf(top, `${home}/Music/Claude/Projects`) === undefined) return undefined
+  return { top, work: `${gitDir}/claude-work` }
+}
+
+// Every dirty file: tracked ones by their diff against HEAD, the rest (new, binary) by size and time, as the whole file.
+async function snapshot($: EngineInterface, top: string): Promise<Dirty | undefined> {
+  const status = await git($, top, '-c', 'core.quotePath=false', 'status', '--porcelain', '-uall', '--no-renames')
+  const diff = await git($, top, '-c', 'core.quotePath=false', 'diff', 'HEAD', '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/')
+  if (status === undefined || diff === undefined) return undefined
+  const hunks = parseDiff(diff)
+  const out: Dirty = new Map()
+  for (const line of status.split('\n').filter(Boolean)) {
+    const f = unquote(line.slice(3))
+    const h = hunks.get(f)
+    if (h?.length) { out.set(f, { hash: fnv(h.map(x => x.hash).join()), hunks: h }); continue }
+    const s = await $.fs.stat(`${top}/${f}`).catch(() => undefined)
+    const hash = s ? `${s.size}:${s.mtimeMs}` : 'gone'
+    out.set(f, { hash, hunks: [{ start: 1, end: WHOLE, hash, text: '' }] })
+  }
+  return out
+}
+
+// A new file's identifiers come from its text (one under 512 KB).
+async function wholeIds($: EngineInterface, top: string, f: string) {
+  const s = await $.fs.stat(`${top}/${f}`).catch(() => undefined)
+  return s && s.kind === 'file' && s.size < 524288 ? idsOf(await $.fs.read(`${top}/${f}`).catch(() => '')) : []
+}
+
+async function changeOf($: EngineInterface, top: string, hunks: (Hunk & { text: string })[], f: string): Promise<Change> {
+  const ids = hunks.some(h => h.end >= WHOLE) ? await wholeIds($, top, f) : idsOf(hunks.map(h => h.text).join(''))
+  return { hunks: hunks.map(({ start, end, hash }) => ({ start, end, hash })), ids, at: Date.now() }
+}
+
+// Whether a ledger entry still matters: the file is dirty, or changed in a commit after the latest release tag.
+async function liveFiles($: EngineInterface, top: string, now: Dirty) {
+  const tag = await git($, top, 'describe', '--tags', '--abbrev=0')
+  const since = tag === undefined ? undefined : (await git($, top, '-c', 'core.quotePath=false', 'diff', '--name-only', tag, 'HEAD'))?.split('\n')
+  return (f: string) => now.has(f) || !tag || !since || since.includes(f)
+}
+
+async function readLedgers($: EngineInterface, work: string) {
+  const out: (Ledger & { mtimeMs: number })[] = []
+  for (const e of await $.fs.list(work).catch(() => [])) {
+    if (e.kind !== 'file' || !e.name.endsWith('.json')) continue
+    try { out.push({ ...JSON.parse(await $.fs.read(`${work}/${e.name}`)), mtimeMs: e.mtimeMs }) } catch { /* half-written by another chat: skip */ }
+  }
+  return out
+}
+
+async function chatTitle($: EngineInterface) {
+  const { transcriptPath } = await $.session.info()
+  const size = (await $.fs.stat(transcriptPath)).size
+  const tail = await $.fs.read(transcriptPath, { as: 'text', offset: Math.max(0, size - 262144) })
+  const m = [...tail.matchAll(/"customTitle":"((?:[^"\\]|\\.)*)"/g)].at(-1)
+  return m ? String(JSON.parse(`"${m[1]}"`)) : undefined
+}
+
+function noteTool(e: { tool: string; agentId?: string }) {
+  const loop = loops.get(e.agentId ?? '')
+  if (!loop) return
+  const a = e as { file_path?: unknown; notebook_path?: unknown; command?: unknown }
+  const path = a.file_path ?? a.notebook_path
+  if (EDITS.includes(e.tool) && typeof path === 'string') loop.paths.add(lower(path))
+  if ((e.tool === 'Bash' || e.tool === 'PowerShell') && typeof a.command === 'string') loop.commands.push(lower(a.command))
+}
+
+async function baseline($: EngineInterface) {
+  const repo = await projectRepo($, await $.session.cwd())
+  const before = repo && await snapshot($, repo.top)
+  return repo && before ? { repo, before } : undefined
+}
+
+// End of a turn: this turn's changes to files it touched go in this chat's ledger; stale entries and ledgers go.
+async function attribute($: EngineInterface, loop: Loop) {
+  if (!loop.paths.size && !loop.commands.length) return
+  const base = await loop.ready
+  if (!base) return
+  const { repo, before } = base
+  const prev = ledgerLock
+  let release = () => {}
+  ledgerLock = new Promise(r => { release = r })
+  try {
+    await prev
+    const now = await snapshot($, repo.top)
+    if (!now) return
+    const top = lower(repo.top)
+    const touched = (f: string) => {
+      const rel = f.toLowerCase(), name = rel.split('/').at(-1) ?? rel
+      return loop.paths.has(`${top}/${rel}`) || loop.commands.some(c => c.includes(rel) || c.includes(name))
+    }
+    const changed = [...now].filter(([f, d]) => before.get(f)?.hash !== d.hash && touched(f))
+    if (!changed.length) return
+    const sid = await $.session.id()
+    const file = `${repo.work}/${sid}.json`
+    const all = await readLedgers($, repo.work)
+    for (const l of all) if (l.session !== sid && Date.now() - l.mtimeMs > LEDGER_MS) await $.fs.remove(`${repo.work}/${l.session}.json`).catch(() => {})
+    const mine: Ledger = all.find(l => l.session === sid) ?? { session: sid, updated: 0, files: {} }
+    for (const [f, d] of changed) {
+      const old = mine.files[f]
+      const fresh = d.hunks.filter(h => !before.get(f)?.hunks.some(b => b.hash === h.hash))
+      const c = await changeOf($, repo.top, fresh, f)
+      const kept = (old?.hunks ?? []).filter(h => !c.hunks.some(n => n.hash === h.hash))
+      mine.files[f] = { hunks: [...kept, ...c.hunks], ids: [...new Set([...(old?.ids ?? []), ...c.ids])].slice(0, 400), at: c.at }
+    }
+    mine.files = refreshed(mine.files, now)
+    const live = await liveFiles($, repo.top, now)
+    for (const f of Object.keys(mine.files)) if (!live(f)) delete mine.files[f]
+    mine.title = (await chatTitle($).catch(() => undefined)) ?? mine.title ?? (firstPrompt || undefined)
+    mine.updated = Date.now()
+    const { mtimeMs: _, ...save } = mine as Ledger & { mtimeMs?: number }
+    await $.fs.write(file, JSON.stringify(save, null, 1))
+  } finally { release() }
+}
+
+// Each identifier → the files (working tree, tracked and new) it sits in.
+async function idFiles($: EngineInterface, top: string, ids: string[]) {
+  const where = new Map<string, Set<string>>()
+  if (!ids.length) return where
+  const r = await $.process.run(['git', '-c', 'core.quotePath=false', 'grep', '--untracked', '-I', '-o', '-w', '-F', '-f', '-'], { cwd: top, stdin: ids.join('\n') + '\n', timeoutMs: 20000 })
+  if (r.exitCode > 1) throw new Error('git grep failed')
+  for (const line of r.stdout.split('\n')) {
+    const i = line.lastIndexOf(':')
+    if (i > 0) { const id = line.slice(i + 1).trim(); (where.get(id) ?? where.set(id, new Set()).get(id)!).add(line.slice(0, i)) }
+  }
+  return where
+}
+
+async function overlapGate($: EngineInterface, command: string): Promise<{ deny: string } | { context: string } | undefined> {
+  const publish = PUBLISH.test(command)
+  if ((!publish && !COMMIT.test(command)) || command.includes(OVERLAP_OK)) return undefined
+  try {
+    const repo = await projectRepo($, await pushDir($, command, publish ? PUBLISH : COMMIT))
+    if (!repo) return undefined
+    const now = await snapshot($, repo.top)
+    if (!now) throw new Error("couldn't read git status/diff")
+    const live = await liveFiles($, repo.top, now)
+    const sid = await $.session.id()
+    const ledgers = (await readLedgers($, repo.work)).filter(l => Date.now() - l.mtimeMs <= LEDGER_MS)
+      .map(l => ({ ...l, files: refreshed(Object.fromEntries(Object.entries(l.files ?? {}).filter(([f]) => live(f))), now) }))
+    const others = ledgers.filter(l => l.session !== sid && Object.keys(l.files).length)
+    if (!others.length) return undefined
+    if (!publish) {
+      const staged = COMMIT_ALL.test(command) ? [...now.keys()] : (await git($, repo.top, '-c', 'core.quotePath=false', 'diff', '--cached', '--name-only'))?.split('\n')
+      if (!staged) throw new Error("couldn't read the staged files")
+      if (!staged.some(f => others.some(o => f in o.files))) {
+        // owner's rule (2026-12-21): always bundle, never ship this chat's work by itself while another chat has work here
+        const left = others.map(o => ({ name: o.title ?? o.session.slice(0, 8), files: Object.keys(o.files).filter(f => now.has(f) && !staged.includes(f)) })).filter(o => o.files.length)
+        if (!left.length || !staged.filter(Boolean).length) return undefined
+        return { deny: [
+          `house-rules stopped this commit: another chat still has uncommitted work in this folder, and the owner's rule is to always bundle, never commit or release this chat's work by itself.`,
+          ...left.map(o => `- chat "${o.name}": ${o.files.slice(0, 15).join(', ')}${o.files.length > 15 ? ` and ${o.files.length - 15} more` : ''}`),
+          `Follow "Waiting on another chat": arm a watcher, let that chat finish, then ship both in one release (whichever chat releases, with this gate's checks). Only if that chat has stopped for good and the owner says to go ahead alone, re-run with \`# ${OVERLAP_OK}\` added.`,
+        ].join('\n') }
+      }
+    }
+    // This chat's side: its ledger, plus anything dirty that no other chat's ledger claims.
+    const mine: Files = { ...(ledgers.find(l => l.session === sid)?.files ?? {}) }
+    for (const [f, d] of now) if (!(f in mine) && !others.some(o => f in o.files)) mine[f] = await changeOf($, repo.top, d.hunks, f)
+    const where = await idFiles($, repo.top, [...new Set([mine, ...others.map(o => o.files)].flatMap(s => Object.values(s).flatMap(c => c.ids)))])
+    const found = others.map(o => ({ name: `"${o.title ?? o.session.slice(0, 8)}"`, files: Object.keys(o.files), ...overlap(mine, o.files, where) }))
+    const list = (fs: string[]) => fs.slice(0, 15).join(', ') + (fs.length > 15 ? ` and ${fs.length - 15} more` : '')
+    const step = publish ? 'release' : 'commit'
+    const hits = found.filter(f => f.ranges.length || f.links.length)
+    if (hits.length) return { deny: [
+      `house-rules stopped this ${step}: another chat's unreleased work in this folder meets this chat's, and both would ship together.`,
+      ...hits.flatMap(h => [`Chat ${h.name}:`, ...h.ranges.slice(0, 12).map(r => `- ${r}`), ...(h.links.length ? [`- identifiers both pieces of work touch: ${h.links.slice(0, 20).join(', ')}`] : [])]),
+      `Before the ${step}: (1) run a subagent review over BOTH chats' changes together: give it \`git diff HEAD -- ${[...new Set(hits.flatMap(h => h.involved))].join(' ')}\` and each chat's line ranges above, and have it hunt for bugs where the two pieces of work interact; (2) fix what it finds; (3) do a clean build and the project's smoke launch; (4) add a line to the release notes saying what the owner should try by hand where the two chats' work meets; (5) re-run this same command with \`# ${OVERLAP_OK}\` appended.`,
+    ].join('\n') }
+    return { context: [
+      `house-rules: this ${step} also carries another chat's unreleased work in this folder:`,
+      ...found.map(f => `- chat ${f.name}: ${list(f.files)}` + (f.shared.length ? ` (also changed here: ${list(f.shared)}; no code overlap found: no changes within ${NEAR} lines of each other, no shared identifiers)` : ' (no overlap with this chat\'s files)')),
+      `Name both chats' work in the changelog entry and in your reply.`,
+    ].join('\n') }
+  } catch (err) {
+    return { deny: `house-rules: the check for another chat's work overlapping this one failed (${String(err).slice(0, 150)}), so this was stopped. Check by hand whether another chat's uncommitted changes in this folder meet this chat's (git status, git diff HEAD), then re-run with \`# ${OVERLAP_OK}\` added.` }
+  }
+}
+
+// --- subagents for big pieces (owner's standing rule, nudged since 0.6.0) ------------------------
+// The rule lives in the owner's CLAUDE.md; nothing checked it, so the owner kept having to remind Claude.
+// A main-chat turn that reaches SUB_LIMIT tool calls without one Agent call gets one context line; a prompt that lists
+// several pieces of work gets one line up front. Never blocks anything. Subagents' own calls carry an agentId: not counted.
+const SUB_LIMIT = 40
+const SUB_UNCOUNTED = /^(mcp__ccd_turn__|ToolSearch$)/ // the task list, wrap-up and tool loading aren't work
+const LIST_LINE = /^\s*(?:\d+[.)]|[-*•])\s+\S/gm
+let subCalls = 0
+let subDelegated = false
+let subNudged = false
+const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. The owner's standing rule: each piece of work that takes dozens of steps goes to a subagent (one at a time, Agent's model left unset, a full brief, its report and diff checked before the next), and you say so in one line as it starts. If what's left is planning, checking, or the final build and release, carry on here.`
+const LIST_NUDGE = `house-rules: this prompt lists several pieces of work. The owner's standing rule: do each piece that will take dozens of steps in a subagent (one at a time, model unset), say so in one line as each starts, and keep small pieces, checking and the final build and release in this chat.`
+
+function subCount(tool: string, agentId: string | undefined) {
+  if (agentId) return // a subagent's own call
+  if (tool === 'Agent' || tool === 'Task') subDelegated = true
+  else if (!SUB_UNCOUNTED.test(tool)) subCalls++
+}
+
+function subNudge(ran: ToolCallResult): ToolCallResult {
+  if (subDelegated || subNudged || subCalls < SUB_LIMIT || ran.deny !== undefined) return ran
+  subNudged = true
+  return { ...ran, context: [...(ran.context ?? []), SUB_NUDGE] }
+}
+
 export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
+    noteTool(e)
+    subCount(e.tool, e.agentId)
     if (waitAsked && (e.tool === 'Monitor' || ((e.tool === 'Bash' || e.tool === 'PowerShell') && (e as { run_in_background?: unknown }).run_in_background === true))) watcherArmed = true
     if (COMPUTER_USE.test(e.tool) && !(await isAway($))) return { deny: INPUT_DENY }
     if (e.tool === 'AskUserQuestion') {
@@ -207,23 +498,29 @@ export const register: Register = on => {
       waitAsked = true; watcherArmed = false
       return { ...ran, context: [...(ran.context ?? []), WAIT_RULE] }
     }
-    if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return focusWarning($, await next(e))
+    if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return subNudge(await focusWarning($, await next(e)))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
       if (reason) return { deny: reason }
     }
+    const gate = await overlapGate($, command)
+    if (gate && 'deny' in gate) return gate
     running++
     let ran: ToolCallResult
     try { ran = await next(e) } finally { running--; lastEnd = Date.now() }
+    if (gate) ran = { ...ran, context: [...(ran.context ?? []), gate.context] }
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})
-    return focusWarning($, ran)
+    return subNudge(await focusWarning($, ran))
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: `house-rules: its check failed, so this was stopped. Check by hand, then re-run with \`# ${PUSH_OK}\` or \`# ${INPUT_OK}\` added.` },
   )
 
   on('prompt.submit', async ($, e, next) => {
+    subCalls = 0; subDelegated = false; subNudged = false
+    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && (e.text.match(LIST_LINE)?.length ?? 0) >= 3)
+      e = { ...e, context: [...(e.context ?? []), LIST_NUDGE] }
     if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && asksToWait(e.text)) {
       waitAsked = true; watcherArmed = false
       e = { ...e, context: [...(e.context ?? []), WAIT_RULE] }
@@ -244,8 +541,19 @@ export const register: Register = on => {
     return ran
   })
 
+  on('turn.start', async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agentId === undefined && !firstPrompt) firstPrompt = e.text.replace(/\s+/g, ' ').slice(0, 80)
+    const ready = baseline($).catch(() => undefined)
+    loops.set(e.agentId ?? '', { paths: new Set(), commands: [], ready })
+    return ran
+  })
+
   on('turn.complete', async ($, e, next) => {
     const ran = await next(e)
+    const loop = loops.get(e.agentId ?? '')
+    loops.delete(e.agentId ?? '')
+    if (loop) attribute($, loop).catch(() => {})
     if (e.agentId === undefined && waitAsked) {
       if (!watcherArmed) void $.prompt.submit({ text: WAIT_NUDGE }).catch(() => {})   // once: the next human prompt starts over
       waitAsked = false
