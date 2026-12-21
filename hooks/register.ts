@@ -215,7 +215,7 @@ type Change = { hunks: Hunk[]; ids: string[]; at: number }
 type Files = Record<string, Change>
 type Ledger = { session: string; title?: string; updated: number; files: Files }
 type Dirty = Map<string, { hash: string; hunks: (Hunk & { text: string })[] }>
-type Repo = { top: string; work: string }
+type Repo = { top: string; work: string; shared: string }
 type Loop = { paths: Set<string>; commands: string[]; ready: Promise<{ repo: Repo; before: Dirty } | undefined> }
 const loops = new Map<string, Loop>()
 let ledgerLock: Promise<void> = Promise.resolve()
@@ -280,9 +280,9 @@ function refreshed(files: Files, now: Dirty): Files {
 
 async function projectRepo($: EngineInterface, cwd: string): Promise<Repo | undefined> {
   if (!home) return undefined
-  const [top, gitDir] = (await git($, cwd, 'rev-parse', '--show-toplevel', '--absolute-git-dir'))?.split('\n') ?? []
-  if (!top || !gitDir || projectOf(top, `${home}/Music/Claude/Projects`) === undefined) return undefined
-  return { top, work: `${gitDir}/claude-work` }
+  const [top, gitDir, common] = (await git($, cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'))?.split('\n') ?? []
+  if (!top || !gitDir || !common || projectOf(top, `${home}/Music/Claude/Projects`) === undefined) return undefined
+  return { top, work: `${gitDir}/claude-work`, shared: `${common}/claude-work` }
 }
 
 // Every dirty file: tracked ones by their diff against HEAD, the rest (new, binary) by size and time, as the whole file.
@@ -354,7 +354,7 @@ async function baseline($: EngineInterface) {
 }
 
 // End of a turn: this turn's changes to files it touched go in this chat's ledger; stale entries and ledgers go.
-async function attribute($: EngineInterface, loop: Loop) {
+async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
   if (!loop.paths.size && !loop.commands.length) return
   const base = await loop.ready
   if (!base) return
@@ -372,8 +372,10 @@ async function attribute($: EngineInterface, loop: Loop) {
       return loop.paths.has(`${top}/${rel}`) || loop.commands.some(c => c.includes(rel) || c.includes(name))
     }
     const changed = [...now].filter(([f, d]) => before.get(f)?.hash !== d.hash && touched(f))
-    if (!changed.length) return
     const sid = await $.session.id()
+    // paths: a subagent in its own copy (.claude/worktrees) changes nothing in this folder's own diff
+    if (agentId && (changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo, sid, agentId)
+    if (!changed.length) return
     const file = `${repo.work}/${sid}.json`
     const all = await readLedgers($, repo.work)
     for (const l of all) if (l.session !== sid && Date.now() - l.mtimeMs > LEDGER_MS) await $.fs.remove(`${repo.work}/${l.session}.json`).catch(() => {})
@@ -393,6 +395,36 @@ async function attribute($: EngineInterface, loop: Loop) {
     const { mtimeMs: _, ...save } = mine as Ledger & { mtimeMs?: number }
     await $.fs.write(file, JSON.stringify(save, null, 1))
   } finally { release() }
+}
+
+// --- several subagents, one release (owner's rule, 2026-12-21) ----------------------------------
+// The overlap gate compares chats; subagents of one chat share its ledger. So the ones that changed the project are listed in
+// <common git dir>/claude-work/<session>.agents, and a release after two or more needs one review of the combined changes.
+// The list is emptied once a release step goes through.
+const REVIEW_OK = 'joint-review:ok'
+
+async function agentsOf($: EngineInterface, repo: Repo, sid: string): Promise<string[]> {
+  return JSON.parse(await $.fs.read(`${repo.shared}/${sid}.agents`).catch(() => '[]'))
+}
+
+async function noteAgent($: EngineInterface, repo: Repo, sid: string, agentId: string) {
+  const ids = await agentsOf($, repo, sid)
+  if (!ids.includes(agentId)) await $.fs.write(`${repo.shared}/${sid}.agents`, JSON.stringify([...ids, agentId]))
+}
+
+async function reviewGate($: EngineInterface, command: string): Promise<{ deny?: string; done?: () => Promise<void> }> {
+  if (!PUBLISH.test(command)) return {}
+  try {
+    const repo = await projectRepo($, await pushDir($, command, PUBLISH))
+    if (!repo) return {}
+    await ledgerLock // a subagent that just finished may still be being noted
+    const file = `${repo.shared}/${await $.session.id()}.agents`
+    const n = (await agentsOf($, repo, await $.session.id())).length
+    if (n >= 2 && !command.includes(REVIEW_OK)) return { deny: `house-rules stopped this release: ${n} subagents of this chat changed this project since its last release, and nothing has checked their work together. (1) Run one subagent review over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds. (3) Do one clean build and the project's smoke launch. (4) Re-run this same command with \`# ${REVIEW_OK}\` appended.` }
+    return n ? { done: () => $.fs.remove(file).catch(() => {}) } : {}
+  } catch (err) {
+    return command.includes(REVIEW_OK) ? {} : { deny: `house-rules: the check for a combined review of this chat's subagents failed (${String(err).slice(0, 150)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_OK}\` added.` }
+  }
 }
 
 // Each identifier → the files (working tree, tracked and new) it sits in.
@@ -462,15 +494,15 @@ async function overlapGate($: EngineInterface, command: string): Promise<{ deny:
 // --- subagents for big pieces (owner's standing rule, nudged since 0.6.0) ------------------------
 // The rule lives in the owner's CLAUDE.md; nothing checked it, so the owner kept having to remind Claude.
 // A main-chat turn that reaches SUB_LIMIT tool calls without one Agent call gets one context line; a prompt that lists
-// several pieces of work gets one line up front. Never blocks anything. Subagents' own calls carry an agentId: not counted.
+// several pieces of work gets the routing rule up front (which pieces are worth a subagent, 0.7.0). Never blocks anything. Subagents' own calls carry an agentId: not counted.
 const SUB_LIMIT = 40
 const SUB_UNCOUNTED = /^(mcp__ccd_turn__|ToolSearch$)/ // the task list, wrap-up and tool loading aren't work
 const LIST_LINE = /^\s*(?:\d+[.)]|[-*•])\s+\S/gm
 let subCalls = 0
 let subDelegated = false
 let subNudged = false
-const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. The owner's standing rule: each piece of work that takes dozens of steps goes to a subagent (one at a time, Agent's model left unset, a full brief, its report and diff checked before the next), and you say so in one line as it starts. If what's left is planning, checking, or the final build and release, carry on here.`
-const LIST_NUDGE = `house-rules: this prompt lists several pieces of work. The owner's standing rule: do each piece that will take dozens of steps in a subagent (one at a time, model unset), say so in one line as each starts, and keep small pieces, checking and the final build and release in this chat.`
+const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. If a piece that will take 25 or more further steps is still ahead, the owner's standing rule sends it to a subagent (\`model: sonnet\` for a clear, narrow fix; model unset for a feature or a bug of unknown cause), and you say so in one line. If what's left is smaller, or is planning, checking or the final build and release, carry on here.`
+const LIST_NUDGE = `house-rules: this prompt may list several pieces of work. If it does, follow the owner's rule "Subagents: aimed, not for everything": list the pieces and the files each touches first. Under about 25 steps: do it in this chat, batched. Same files: one subagent for all of them. Clear, narrow fix: \`model: sonnet\`; feature or unknown cause: model unset. Pieces of 25+ steps sharing no files: 2-3 in parallel (read the parallel-work skill first). Then one combined review, one build, one release. Most short lists need no subagent at all.`
 
 function subCount(tool: string, agentId: string | undefined) {
   if (agentId) return // a subagent's own call
@@ -506,11 +538,14 @@ export const register: Register = on => {
       if (reason) return { deny: reason }
     }
     const gate = await overlapGate($, command)
-    if (gate && 'deny' in gate) return gate
+    const review = await reviewGate($, command)
+    const denied = [gate && 'deny' in gate ? gate.deny : undefined, review.deny].filter(Boolean)
+    if (denied.length) return { deny: denied.join('\n\n') }
     running++
     let ran: ToolCallResult
     try { ran = await next(e) } finally { running--; lastEnd = Date.now() }
-    if (gate) ran = { ...ran, context: [...(ran.context ?? []), gate.context] }
+    if (gate && 'context' in gate) ran = { ...ran, context: [...(ran.context ?? []), gate.context] }
+    await review.done?.()
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})
     return subNudge(await focusWarning($, ran))
   }).catch(($, e, next) =>
@@ -553,7 +588,7 @@ export const register: Register = on => {
     const ran = await next(e)
     const loop = loops.get(e.agentId ?? '')
     loops.delete(e.agentId ?? '')
-    if (loop) attribute($, loop).catch(() => {})
+    if (loop) attribute($, loop, e.agentId).catch(() => {})
     if (e.agentId === undefined && waitAsked) {
       if (!watcherArmed) void $.prompt.submit({ text: WAIT_NUDGE }).catch(() => {})   // once: the next human prompt starts over
       waitAsked = false

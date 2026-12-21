@@ -7,6 +7,7 @@ A Claude Code plugin that keeps Claude's standing instructions short. Recipes th
 - **Skills** (Claude loads one only when the task needs it):
   - `new-project`: folder, GitHub repo, README and LICENSE for a new project.
   - `release`: version numbers, archived builds and GitHub Releases.
+  - `parallel-work`: running two or three subagents at once, each in its own copy of the project, and joining their work into one release.
   - `pc-testing`: how to test an app on a PC someone is still using, without touching their keyboard, mouse or windows.
 - **Push check:** before any `git push`, it scans the changes being sent for things that shouldn't go public: private keys, API tokens, password values, email addresses (GitHub noreply addresses are fine), home-network IP addresses and personal folder paths. If it finds any, the push is stopped and Claude is told what and where. The one exception is the chat-sync repo below, and only while GitHub reports it as private.
 - **Input block:** stops commands that would send real keystrokes or mouse clicks, or pull a window to the front (SendKeys, SendInput, SetForegroundWindow and the like), plus computer-use tools, unless the file `~/.claude/stepped-away` is less than 12 hours old (created once the person has agreed to step away).
@@ -14,9 +15,10 @@ A Claude Code plugin that keeps Claude's standing instructions short. Recipes th
 - **Chat sync** (Windows): when a chat starts, after each reply and when it closes, `hooks/Sync-ClaudeChats.ps1` syncs Claude Code's chats for folders under `Music\Claude\Projects` with a private GitHub repo (`DontGoToCollege/claude-chats`), so `claude --resume` in a project folder lists that project's chats from every computer. It runs hidden in the background, does nothing offline, never syncs memory folders, never deletes a chat, and keeps only the current snapshot in the repo. For anyone without access to that repo it quietly does nothing.
 - **Project check:** a chat outside `Music\Claude\Projects\<Project>` (a one-off question, a personal thing) isn't synced or tracked. On its first message Claude is given the list of existing projects: if the chat is about one, Claude moves it into that folder; if it looks like new project work, Claude asks first whether to make it a project, and only on a yes creates the folder and repo and moves the chat there.
 - **Two chats, one folder:** when two Claude chats work in the same project at once, whatever neither has committed yet goes out in the same release. House-rules keeps a private note (inside the project's hidden `.git` folder, never uploaded) of which chat changed which lines. Before a release, if another chat's work is coming along, Claude is told to mention both chats' work in the release notes. If the two chats changed the same lines or code that depends on each other, the release is stopped once until Claude has had both pieces of work reviewed together, fixed what turned up, rebuilt and tested, and noted in the release notes what you should try by hand.
+- **Several subagents, one release:** when two or more subagents in a chat have changed a project since its last release, the next release is stopped once until their changes have been reviewed together. Claude is also reminded which pieces of work are worth a subagent and which aren't.
 - **Status line:** under the prompt, shows the current project, its last release and how many commits are unreleased, unpushed or uncommitted.
 
-A false match can be let through by adding `# push-check:ok`, `# input-check:ok` or `# overlap-check:ok` to the command, after checking it by hand.
+A false match can be let through by adding `# push-check:ok`, `# input-check:ok`, `# overlap-check:ok` or `# joint-review:ok` to the command, after checking it by hand.
 
 ## Install
 

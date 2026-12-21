@@ -1,7 +1,7 @@
 {
   "name": "house-rules",
-  "version": "0.6.0",
-  "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, a focus-theft warning, a project status line, a nudge that makes a chat told to wait for another chat wait by itself, a release gate that bundles and cross-checks two chats' work in one folder, a nudge to hand big pieces to subagents, and chat sync between the owner's computers.",
+  "version": "0.7.0",
+  "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, a focus-theft warning, a project status line, a nudge that makes a chat told to wait for another chat wait by itself, a release gate that bundles and cross-checks two chats' work in one folder, a check that several subagents' work was reviewed together before a release, a nudge that sends only the right pieces to subagents, and chat sync between the owner's computers.",
   "author": {
     "name": "DontGoToCollege"
   },
