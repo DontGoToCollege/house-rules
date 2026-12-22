@@ -251,8 +251,11 @@ const WAIT_NUDGE = 'house-rules: the owner asked this chat to wait for another c
 let waitAsked = false
 let watcherArmed = false
 
+// The app sends session reports and CI events in as if typed (origin 'sdk'): only text outside these blocks is the owner's.
+const INJECTED = /<(system-reminder|side-sessions-event|ci-monitor-event)>[\s\S]*?<\/\1>/g
+
 function asksToWait(text: string) {
-  return text.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
+  returntext.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
 }
 
 // --- two chats, one folder (owner's rule: the chat that releases ships both) -------------------
@@ -621,9 +624,10 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     subCalls = 0; subDelegated = false; subNudged = false
-    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && (e.text.match(LIST_LINE)?.length ?? 0) >= 3)
+    const typed = e.text.replace(INJECTED, '')
+    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && (typed.match(LIST_LINE)?.length ?? 0) >= 3)
       e = { ...e, context: [...(e.context ?? []), LIST_NUDGE] }
-    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && asksToWait(e.text)) {
+    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && asksToWait(typed)) {
       waitAsked = true; watcherArmed = false
       e = { ...e, context: [...(e.context ?? []), WAIT_RULE] }
     }
