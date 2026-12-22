@@ -1,4 +1,7 @@
 import type { Register, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
+import { idFiles } from './id-files.ts'
+import { projectGate } from './project-check.ts'
+import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -48,7 +51,7 @@ const unquote = (s: string) => s.replace(/^["']|["']$/g, '')
 const winPath = (p: string) => p.replace(/^\/([a-zA-Z])\//, '$1:/')
 
 async function git($: EngineInterface, cwd: string, ...args: string[]) {
-  const r = await $.process.run(['git', ...args], { cwd, timeoutMs: 20000 })
+  const r = await $.process.run(['git', ...args], { cwd, timeoutMs: 20000 }).catch(err => { throw new Error(`git ${args.join(' ').slice(0, 60)} in ${cwd}: ${err}`) })
   return r.exitCode === 0 ? r.stdout.trimEnd() : undefined // trimEnd: `status --porcelain` lines start with a space
 }
 
@@ -58,10 +61,18 @@ async function pushDir($: EngineInterface, command: string, re = PUSH, from?: st
   const dashC = command.match(re)?.[2]
   const cds = [...before.matchAll(CD)]
   const base = from ?? await $.session.cwd()
-  const dir = dashC ?? cds.at(-1)?.[1]
+  const dir = (dashC ?? cds.at(-1)?.[1])?.replace(/\$\{?(\w+)\}?/g, (all, name) =>
+    unquote([...before.matchAll(new RegExp(`(?:^|[\\s;&])\\$?${name}\\s*=\\s*("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'g'))].at(-1)?.[1] ?? all))
   if (!dir) return base
   const d = winPath(unquote(dir)).replace(/^~(?=[\\/]|$)/, home ?? '~')
   return /^([A-Za-z]:|[\\/])/.test(d) ? d : `${base}/${d}`
+}
+
+// The same for the release gates, which can't guess: a folder that isn't there stops them with a reason instead of git's own error.
+async function workDir($: EngineInterface, command: string, re: RegExp) {
+  const dir = await pushDir($, command, re)
+  if (!(await $.fs.exists(dir))) throw new Error(`there is no folder ${dir}; write the path out in the command, without a variable`)
+  return dir
 }
 
 async function pushCheck($: EngineInterface, command: string) {
@@ -241,22 +252,12 @@ async function refresh($: EngineInterface) {
   $.ui.status(parts.join(' · '))
 }
 
-// --- waiting on another chat (owner's rule, 2026-12-21) ---------------------
-// A prompt asking to wait for another chat gets the rule spelled out; a turn that then ends without a watcher armed
-// (a background Bash/PowerShell or a Monitor) gets one follow-up telling it to arm one, so the owner never has to come back.
-const WAIT_WORD = /\b(wait(ing)?|hold (off|on)|hang on|until|till|once|after|before|let)\b/i
-const OTHER_CHAT = /\b(?!(?:this|new|fresh|same|a|one)\b)[a-z'-]+\s+(?:claude\s+)?(chat|session|conversation|tab)s?\b/i
-const WAIT_RULE = `house-rules: this prompt may be the owner asking you to wait for another chat (to release, commit or finish). If it is, follow the rule "Waiting on another chat": before this turn ends, start a run_in_background Bash until-loop (a few hours at most, printing why it stopped) that polls what shows that chat is done: a new \`gh release list\` entry, its files no longer modified in \`git status\`, its commits on origin. When it fires, check that chat with ListAgents and carry on without asking: if its release already carries your changes, confirm that and stop (no second release); otherwise pull its work and release past its version, or continue the task. Never stash, revert or commit another chat's uncommitted changes. Never end the turn asking the owner to report back. If the other chat is already done, just carry on. If this isn't such a request, ignore this.`
-const WAIT_NUDGE = 'house-rules: the owner asked this chat to wait for another chat, and the turn ended without a watcher. Follow the rule "Waiting on another chat" now: arm a run_in_background until-loop that fires when that chat has released or committed, then carry on by yourself when it fires. If the other chat is already done, finish the work instead; if the owner didn\'t ask to wait, ignore this.'
+// --- waiting on another chat: what counts as asking, and the rule itself, are in wait-rule.ts ---
 let waitAsked = false
 let watcherArmed = false
 
 // The app sends session reports and CI events in as if typed (origin 'sdk'): only text outside these blocks is the owner's.
 const INJECTED = /<(system-reminder|side-sessions-event|ci-monitor-event)>[\s\S]*?<\/\1>/g
-
-function asksToWait(text: string) {
-  return text.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
-}
 
 // --- two chats, one folder (owner's rule: the chat that releases ships both) -------------------
 // Ledger: at each turn's start (main loop and subagents) a snapshot of the repo's diff; at its end, files whose diff
@@ -377,11 +378,23 @@ async function changeOf($: EngineInterface, top: string, hunks: (Hunk & { text: 
   return { hunks: hunks.map(({ start, end, hash }) => ({ start, end, hash })), ids, at: Date.now() }
 }
 
-// Whether a ledger entry still matters: the file is dirty, or changed in a commit after the latest release tag.
+// The ledger entries that still matter: the file is dirty, or changed in a commit after the latest release tag. Not one whose
+// work has shipped (a commit of the file after the entry, inside that release), unless a hunk of it is still dirty.
 async function liveFiles($: EngineInterface, top: string, now: Dirty) {
   const tag = await git($, top, 'describe', '--tags', '--abbrev=0')
   const since = tag === undefined ? undefined : (await git($, top, '-c', 'core.quotePath=false', 'diff', '--name-only', tag, 'HEAD'))?.split('\n')
-  return (f: string) => now.has(f) || !tag || !since || since.includes(f)
+  return async (files: Files): Promise<Files> => {
+    const out: Files = {}
+    for (const [f, c] of Object.entries(files)) {
+      if (tag && since) {
+        if (!now.has(f) && !since.includes(f)) continue
+        const dirty = now.get(f)?.hunks.some(h => c.hunks.some(x => x.hash === h.hash))
+        if (!dirty && Number(await git($, top, 'log', '-1', '--format=%ct', tag, '--', f)) * 1000 > c.at) continue
+      }
+      out[f] = c
+    }
+    return out
+  }
 }
 
 async function readLedgers($: EngineInterface, work: string) {
@@ -451,8 +464,7 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
       mine.files[f] = { hunks: [...kept, ...c.hunks], ids: [...new Set([...(old?.ids ?? []), ...c.ids])].slice(0, 400), at: c.at }
     }
     mine.files = refreshed(mine.files, now)
-    const live = await liveFiles($, repo.top, now)
-    for (const f of Object.keys(mine.files)) if (!live(f)) delete mine.files[f]
+    mine.files = await (await liveFiles($, repo.top, now))(mine.files)
     mine.title = (await chatTitle($).catch(() => undefined)) ?? mine.title ?? (firstPrompt || undefined)
     mine.updated = Date.now()
     const { mtimeMs: _, ...save } = mine as Ledger & { mtimeMs?: number }
@@ -610,7 +622,7 @@ async function reviewGate($: EngineInterface, command: string): Promise<{ deny?:
   if (!PUBLISH.test(command)) return {}
   const skip = command.includes(REVIEW_SKIP)
   try {
-    const repo = await projectRepo($, await pushDir($, command, PUBLISH))
+    const repo = await projectRepo($, await workDir($, command, PUBLISH))
     if (!repo) return {}
     await ledgerLock // a subagent that just finished may still be being noted
     const sid = await $.session.id()
@@ -627,35 +639,22 @@ async function reviewGate($: EngineInterface, command: string): Promise<{ deny?:
     if (agents.length >= 2 && reviewed < last) return { deny: `house-rules stopped this release: ${agents.length} subagents of this chat changed this project since its last release, and no joint review has run since the last of them finished. (1) Start one subagent whose description begins "Joint review", over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds in this chat. (3) Do one clean build and the project's smoke launch. (4) Run this same command again. Only if the owner says to skip the review, add \`# ${REVIEW_SKIP}\`.` }
     return { done }
   } catch (err) {
-    return skip ? {} : { deny: `house-rules: the check for a joint review of this chat's subagents failed (${String(err).slice(0, 150)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_SKIP}\` added and tell the owner why.` }
+    return skip ? {} : { deny: `house-rules: the check for a joint review of this chat's subagents failed (${String(err).slice(0, 300)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_SKIP}\` added and tell the owner why.` }
   }
-}
-
-// Each identifier → the files (working tree, tracked and new) it sits in.
-async function idFiles($: EngineInterface, top: string, ids: string[]) {
-  const where = new Map<string, Set<string>>()
-  if (!ids.length) return where
-  const r = await $.process.run(['git', '-c', 'core.quotePath=false', 'grep', '--untracked', '-I', '-o', '-w', '-F', '-f', '-'], { cwd: top, stdin: ids.join('\n') + '\n', timeoutMs: 20000 })
-  if (r.exitCode > 1) throw new Error('git grep failed')
-  for (const line of r.stdout.split('\n')) {
-    const i = line.lastIndexOf(':')
-    if (i > 0) { const id = line.slice(i + 1).trim(); (where.get(id) ?? where.set(id, new Set()).get(id)!).add(line.slice(0, i)) }
-  }
-  return where
 }
 
 async function overlapGate($: EngineInterface, command: string): Promise<{ deny: string } | { context: string } | undefined> {
   const publish = PUBLISH.test(command)
   if ((!publish && !COMMIT.test(command)) || command.includes(OVERLAP_OK)) return undefined
   try {
-    const repo = await projectRepo($, await pushDir($, command, publish ? PUBLISH : COMMIT))
+    const repo = await projectRepo($, await workDir($, command, publish ? PUBLISH : COMMIT))
     if (!repo) return undefined
     const now = await snapshot($, repo.top)
     if (!now) throw new Error("couldn't read git status/diff")
     const live = await liveFiles($, repo.top, now)
     const sid = await $.session.id()
-    const ledgers = (await readLedgers($, repo.work)).filter(l => Date.now() - l.mtimeMs <= LEDGER_MS)
-      .map(l => ({ ...l, files: refreshed(Object.fromEntries(Object.entries(l.files ?? {}).filter(([f]) => live(f))), now) }))
+    const ledgers = await Promise.all((await readLedgers($, repo.work)).filter(l => Date.now() - l.mtimeMs <= LEDGER_MS)
+      .map(async l => ({ ...l, files: refreshed(await live(l.files ?? {}), now) })))
     const others = ledgers.filter(l => l.session !== sid && Object.keys(l.files).length)
     if (!others.length) return undefined
     if (!publish) {
@@ -691,7 +690,7 @@ async function overlapGate($: EngineInterface, command: string): Promise<{ deny:
       `Name both chats' work in the changelog entry and in your reply.`,
     ].join('\n') }
   } catch (err) {
-    return { deny: `house-rules: the check for another chat's work overlapping this one failed (${String(err).slice(0, 150)}), so this was stopped. Check by hand whether another chat's uncommitted changes in this folder meet this chat's (git status, git diff HEAD), then re-run with \`# ${OVERLAP_OK}\` added.` }
+    return { deny: `house-rules: the check for another chat's work overlapping this one failed (${String(err).slice(0, 300)}), so this was stopped. Check by hand whether another chat's uncommitted changes in this folder meet this chat's (git status, git diff HEAD), then re-run with \`# ${OVERLAP_OK}\` added.` }
   }
 }
 
@@ -763,7 +762,8 @@ export const register: Register = on => {
     // a lane can't publish, and commits only in its own copy: the gates below are about the project folder
     const gate = lane ? undefined : await overlapGate($, command)
     const review = lane ? {} : await reviewGate($, command)
-    const denied = [gate && 'deny' in gate ? gate.deny : undefined, review.deny].filter(Boolean)
+    const rules = !lane && PUBLISH.test(command) ? await projectGate($, command, await pushDir($, command, PUBLISH)) : undefined
+    const denied = [gate && 'deny' in gate ? gate.deny : undefined, review.deny, rules].filter(Boolean)
     if (denied.length) return { deny: denied.join('\n\n') }
     running++
     let ran: ToolCallResult

@@ -13,6 +13,12 @@ description: Read before building, versioning, archiving or releasing any of the
 - When a new build replaces an app the owner is running, close the running copy, swap in the new version and start it again, without asking. Close it gracefully when it holds data that must be saved (MineServers' servers stop with worlds saved, then resume) and force it only as a last resort. Start the new copy through Windows (WMI `Win32_Process` Create) so it outlives the build script.
 - Legacy single-file HTML apps become exes by keeping the page as `web\index.html` inside the WPF + WebView2 shell: copy `SpliceBench\src\SpliceBench` (only `AppInfo.cs`, `smoke.js` and the icon change per app). Commit and release the original HTML first as the legacy version. Run a Debug build with `--smoke` before `publish.ps1`, since publishing archives the version.
 
+## The release check
+house-rules runs `Check-Project.ps1` (next to this file) before every release and stops it on a FIX line. Run it by hand (`-Project <folder>`) before working on a project you haven't touched for a while, and fix the cheap ones in a commit of their own first.
+- It checks: compiler warnings stop the build, null checks on, no source file over 800 lines or `CLAUDE.md` over 10 KB that is still growing, no notes naming a deleted file, no template text left, README and LICENSE there.
+- **A project's own rules** go in its `.claude\checks.json` (format at the top of the script): "only X may call Y", "never use Z in this folder". When a written rule gets broken and a pattern can catch it, add it there, see it fail on the broken code, then cut the written rule to a line. `ignore` is for code that isn't ours (a fork's original source), never for getting past a rule.
+- Put context in file names and folders where a rule can use it: `Report.Export.cs`, or a folder that may not use another one.
+
 ## Releasing
 - Built programs (.exe etc.) never go in the code history: `.gitignore` them along with `Versions/`, and attach each release's program to a GitHub Release instead (`gh release create v<version> <file>`). The release page is the link to share with people.
 - Archived builds in `Versions\Archive` must be byte-identical to the matching Release assets (GitHub's copy wins if they differ), and anything kept locally outside git (old source snapshots and the like) is attached to its Release.

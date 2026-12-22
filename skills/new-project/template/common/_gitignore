@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+Versions/
+*.exe
+.vs/
+.claude/handoffs/
+.claude/worktrees/

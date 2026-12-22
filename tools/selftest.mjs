@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/')
@@ -24,7 +25,7 @@ const $ = {
       if (o.timeoutMs > 600000) throw new Error('the engine allows ten minutes at most')
       if (argv[0] === 'cmd') return { exitCode: 0, stdout: home.replace(/\//g, '\\'), stderr: '' }
       if (argv.some(a => String(a).endsWith('pc-room.ps1'))) return { exitCode: 0, stdout: JSON.stringify(room), stderr: '' }
-      if (argv[0] !== 'git') return { exitCode: 1, stdout: '', stderr: '' }
+      if (argv[0] !== 'git' && !argv.some(a => String(a).endsWith('Check-Project.ps1'))) return { exitCode: 1, stdout: '', stderr: '' }
       const r = spawnSync(argv[0], argv.slice(1), { cwd: o.cwd, input: o.stdin, encoding: 'utf8' })
       return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
     },
@@ -47,7 +48,8 @@ const settle = () => new Promise(r => setTimeout(r, 800)) // turn.complete notes
 
 try {
   put(`${top}/app.cs`, Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n') + '\n')
-  put(`${top}/other.cs`, 'other\n'); put(`${top}/CHANGELOG.md`, '# log\n'); put(`${top}/app.csproj`, '<Version>1.0.0</Version>\n')
+  put(`${top}/other.cs`, 'other\n'); put(`${top}/CHANGELOG.md`, '# log\n'); put(`${top}/app.csproj`, '<Version>1.0.0</Version><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n')
+  put(`${top}/README.md`, 'x\n'); put(`${top}/LICENSE`, 'x\n')
   git(top, 'init', '-q', '-b', 'main')
   for (const [k, v] of [['user.name', 't'], ['user.email', 't@example.com'], ['core.autocrlf', 'false']]) git(top, 'config', k, v)
   git(top, 'add', '-A'); git(top, 'commit', '-qm', 'start'); git(top, 'tag', 'v1.0.0')
@@ -187,6 +189,68 @@ try {
   check('and the list is emptied', !existsSync(`${top}/.git/claude-work/chat1.agents`))
   const cleaned = joinLanes('-CleanUp')
   check('clean-up removes joined copies and keeps a held one', !existsSync(`${top}/.claude/worktrees/_join`) && !existsSync(copies[0]) && !existsSync(copies[1]) && existsSync(copies[2]), cleaned)
+
+  // --- the search behind the overlap check: many names at once, and names that are part of others ---
+  const many = Array.from({ length: 3000 }, (_, i) => `someName_${i}`)
+  put(`${top}/names.cs`, `${many.join('\n')}\nFoo.Bar my-name XFooX\n`); put(`${top}/names2.cs`, 'Foo\n')
+  const began = Date.now(), found = await idFiles($, top, [...many, 'Foo', 'Foo.Bar', 'my-name', 'not_there'])
+  check('3,000 names are searched in seconds', Date.now() - began < 10000 && many.every(n => found.get(n)?.has('names.cs')), Date.now() - began)
+  check('a dotted name, its first half and a name with a dash are told apart',
+    found.get('Foo.Bar')?.has('names.cs') && found.get('Foo')?.has('names2.cs') && found.get('my-name')?.has('names.cs') && !found.has('not_there'), [...found].filter(([n]) => !n.startsWith('someName')))
+  rmSync(`${top}/names.cs`); rmSync(`${top}/names2.cs`)
+  const commit = command => call({ tool: 'Bash', command })
+  check('a folder in a variable is read from the command', !(await commit(`W="${top}"; git -C "$W" commit -m x`)).deny)
+  check('one that is set elsewhere gets a clear reason', (await commit('git -C "$W" commit -m x')).deny?.includes('without a variable'))
+
+  // --- another chat's note about a file this chat is changing now ---
+  git(top, 'add', '-A'); git(top, 'commit', '-qm', 'released', '--allow-empty')
+  const note = (at, hash = 'gone') => put(`${top}/.git/claude-work/chat2.json`, JSON.stringify({ session: 'chat2', title: 'The other', updated: at, files: { 'app.cs': { hunks: [{ start: 9, end: 9, hash }], ids: [], at } } }))
+  writeFileSync(`${top}/app.cs`, readFileSync(`${top}/app.cs`, 'utf8').replace('line 9\n', 'line nine\n'))
+  git(top, 'commit', '-qam', 'their work'); git(top, 'tag', 'v1.1.0')
+  writeFileSync(`${top}/app.cs`, readFileSync(`${top}/app.cs`, 'utf8').replace('line 10\n', 'line ten\n'))
+  note(Date.now() - 3600000)
+  const past = await commit(`git -C "${top}" commit -am mine`)
+  check('work that shipped since no longer counts as theirs', !past.deny && !past.context, past)
+  note(Date.now() + 5000)
+  const open = await commit(`git -C "${top}" commit -am mine`)
+  check('work noted after the last release does', open.context?.join().includes('The other'), open)
+  rmSync(`${top}/.git/claude-work/chat2.json`); git(top, 'checkout', '-q', '--', 'app.cs')
+
+  // --- the project check: a second project, released once with one file already too big ---
+  const rules = `${home}/Music/Claude/Projects/Rules`
+  const lines = n => 'x\n'.repeat(n)
+  put(`${rules}/README.md`, 'See `old.cs`, `elsewhere.cs` and `<name>.cs`.\n'); put(`${rules}/LICENSE`, 'x\n'); put(`${rules}/old.cs`, 'x\n')
+  put(`${rules}/src/Big.cs`, lines(900)); put(`${rules}/src/App.csproj`, '<Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+  git(rules, 'init', '-q', '-b', 'main')
+  for (const [k, v] of [['user.name', 't'], ['user.email', 't@example.com'], ['core.autocrlf', 'false']]) git(rules, 'config', k, v)
+  git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'start'); git(rules, 'tag', 'v1.0.0')
+  const publish = (extra = '') => call({ tool: 'PowerShell', command: `& "${rules}/publish.ps1"${extra}` })
+  const fine = await publish()
+  check('a big file that did not grow may ship', !fine.deny, fine)
+  // everything wrong at once (each check takes over a second): every line named, and nothing else
+  put(`${rules}/src/Big.cs`, lines(901)); put(`${rules}/src/New.cs`, lines(801)); put(`${rules}/CLAUDE.md`, 'x'.repeat(11000))
+  put(`${rules}/src/App.csproj`, '<Project />'); put(`${rules}/src/A.cs`, 'fine\nBad.Call()\n'); rmSync(`${rules}/LICENSE`)
+  const own = (find, where) => ({ find, in: [where], except: ['*/Big.cs'], why: `because ${find}` })
+  put(`${rules}/.claude/checks.json`, JSON.stringify({ rules: [own('Bad\\.Call', 'src/*.cs'), own('x', 'src/Big.cs'), own('Fine', 'src/A.cs')] }))
+  const wrong = await publish()
+  const named = [
+    ['a big file that grew', /Big\.cs is 901 lines.*up from 900 at v1\.0\.0/], ['a new file over the limit', /New\.cs is 801 lines/],
+    ['a CLAUDE.md over 10 KB', /CLAUDE\.md is 11000 bytes/], ['a missing LICENSE', /no LICENSE/],
+    ['warnings let through', /lets compiler warnings through/], ['null checks off', /null checks off/],
+    ['a broken rule of its own', /src\/A\.cs:2 breaks a rule of this project: because Bad/], ['a rule that checks nothing any more', /checks nothing: because x/],
+  ]
+  for (const [name, want] of named) check(`the check stops ${name}`, want.test(wrong.deny ?? ''), wrong)
+  check('and names nothing else', wrong.deny?.split('\nFIX ').length === named.length + 1, wrong)
+  git(rules, 'checkout', '-q', '--', '.')
+  for (const f of ['src/New.cs', 'src/A.cs', 'CLAUDE.md']) rmSync(`${rules}/${f}`)
+  put(`${rules}/.claude/checks.json`, '{ not json')
+  check("a check that can't run stops the release", (await publish()).deny?.includes("couldn't run"))
+  check('a test build is not checked', !(await publish(' -Test')).deny)
+  check("the owner's word lets it through", !(await publish(' # project-check:owner-skipped')).deny)
+  rmSync(`${rules}/.claude/checks.json`)
+  git(rules, 'rm', '-q', 'old.cs'); git(rules, 'commit', '-qm', 'drop')
+  const stale = await publish()
+  check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
 } catch (err) { failed++; console.log(`FAIL the self-check itself: ${err.stack}`) }
 finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) }
 console.log(`${passed} passed, ${failed} failed`)
