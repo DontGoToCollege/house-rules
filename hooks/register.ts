@@ -1,4 +1,4 @@
-import type { Register, EngineInterface, ToolCallResult } from 'claude-code'
+import type { Register, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -53,11 +53,11 @@ async function git($: EngineInterface, cwd: string, ...args: string[]) {
 }
 
 // The folder a push (or another git step) runs in: `git -C <dir>`, else the last `cd <dir>` before it, else the session's.
-async function pushDir($: EngineInterface, command: string, re = PUSH) {
+async function pushDir($: EngineInterface, command: string, re = PUSH, from?: string) {
   const before = command.slice(0, command.search(re))
   const dashC = command.match(re)?.[2]
   const cds = [...before.matchAll(CD)]
-  const base = await $.session.cwd()
+  const base = from ?? await $.session.cwd()
   const dir = dashC ?? cds.at(-1)?.[1]
   if (!dir) return base
   const d = winPath(unquote(dir)).replace(/^~(?=[\\/]|$)/, home ?? '~')
@@ -255,7 +255,7 @@ let watcherArmed = false
 const INJECTED = /<(system-reminder|side-sessions-event|ci-monitor-event)>[\s\S]*?<\/\1>/g
 
 function asksToWait(text: string) {
-  returntext.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
+  return text.split(/[.!?\n]+/).some(s => WAIT_WORD.test(s) && OTHER_CHAT.test(s))
 }
 
 // --- two chats, one folder (owner's rule: the chat that releases ships both) -------------------
@@ -264,7 +264,7 @@ function asksToWait(text: string) {
 // <git dir>/claude-work/<session>.json with their hunks' new-side lines and identifiers.
 // Gate: a release step (publish.ps1, gh release create, a commit carrying another chat's file) checks the other chats'
 // ledgers against this chat's work, and only where the code really meets asks for a joint review first.
-const PUBLISH = /(?:^|[;&|\n]|\b(?:pwsh|powershell)(?:\.exe)?\s(?:[^;&|\n]*\s)?)\s*(?:&\s*)?["']?(?:[^\s"';&|]*[\\/])?publish\.ps1\b|\bgh\s+release\s+create\b/i
+const PUBLISH = /(?:^|[;&|\n]|\b(?:pwsh|powershell)(?:\.exe)?\s(?:[^;&|\n]*\s)?)\s*(?:&\s*)?["']?(?:[^\s"';&|]*[\\/])?publish\.ps1\b(?![^;&|\n]*\s-CheckOnly\b)|\bgh\s+release\s+create\b/i
 const COMMIT = /\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+commit\b/
 const COMMIT_ALL = /\bgit\s+add\b|\bcommit\b[^;&|\n]*\s(?:-[A-Za-z]*a[A-Za-z]*|--all)\b/ // staged after the check runs
 const OVERLAP_OK = 'overlap-check:ok'
@@ -436,8 +436,8 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
     }
     const changed = [...now].filter(([f, d]) => before.get(f)?.hash !== d.hash && touched(f))
     const sid = await $.session.id()
-    // paths: a subagent in its own copy (.claude/worktrees) changes nothing in this folder's own diff
-    if (agentId && (changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo, sid, agentId)
+    const copy = agentId ? laneCopies.get(agentId) : undefined // a lane changes its own copy, nothing in this folder's own diff
+    if (agentId && (copy || changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo, sid, agentId, copy)
     if (!changed.length) return
     const file = `${repo.work}/${sid}.json`
     const all = await readLedgers($, repo.work)
@@ -460,33 +460,174 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
   } finally { release() }
 }
 
-// --- several subagents, one release (owner's rule, 2026-12-21) ----------------------------------
-// The overlap gate compares chats; subagents of one chat share its ledger. So the ones that changed the project are listed in
-// <common git dir>/claude-work/<session>.agents, and a release after two or more needs one review of the combined changes.
-// The list is emptied once a release step goes through.
-const REVIEW_OK = 'joint-review:ok'
+// --- swarm lanes (owner's rules, 2026-12-22) ----------------------------------------------------
+// A lane is a subagent started with isolation "worktree": it works in its own copy under .claude/worktrees.
+// Each start is checked against what the PC has left (pc-room.ps1): the owner accepts a slow PC, never a crash from too many lanes.
+const COPIES = '/.claude/worktrees/'
+const HEAVY = /\b(dotnet(\.exe)?["']?\s+(build|publish|test|run|msbuild)|msbuild|cmake\s+--build|cargo\s+(build|test|run)|npm\s+(run|test|ci|install)|pyinstaller)\b|--(selftest|test|smoke)\b/i
+const ROOM_FRESH_MS = 10000
+const startingLanes = new Set<string>()          // Agent calls let through whose agent hasn't started yet
+const liveLanes = new Set<string>()              // lanes in a run now
+const laneCopies = new Map<string, string>()     // lane's agent id → its copy
+const agentCalls = new Map<string, number>()
+let roomRead: { at: number; room: Promise<Room | undefined> } | undefined
+type Room = { lanes: number; limit: string; ok: boolean; commitFreeGB: number; ramFreeGB: number; diskFreeGB: number }
 
-async function agentsOf($: EngineInterface, repo: Repo, sid: string): Promise<string[]> {
-  return JSON.parse(await $.fs.read(`${repo.shared}/${sid}.agents`).catch(() => '[]'))
+const laneBrief = (head: string) => `
+
+--- Lane rules (added by house-rules; they win over anything above) ---
+You are one of several agents working on this project at the same time, each in its own copy.
+1. First run \`git rev-parse HEAD\` in your folder: it must print ${head}. If not, stop and report BLOCKED.
+2. Change files only in your own copy. Never touch CHANGELOG.md or the version number, and never push, publish, release or start agents: the main chat does those. If a shared list (a menu, a settings page) only needs a line added, leave it out and report the line.
+3. Test your own build on this desktop, in the background: off-screen, no focus, no real mouse or keyboard. Several lanes test at once and the owner's own copy of the app is running, so give yours its own instance name and data folder (for example FILEHUB_INSTANCE and FILEHUB_DATA) and stop only processes you started, by their process ID. If the app can't run a second copy, check with its self-test only and say so.
+4. Build with no warnings and run the project's self-test. If the self-test fails on something you didn't touch, run it once more: other lanes slow the PC down and can trip its time limits.
+5. Close everything you started, commit in your copy (one clear message, what changed for the user), and leave nothing uncommitted.
+6. Report in under 200 words, starting with PASS, ISSUES or BLOCKED: what changed, the proof (build and self-test output lines, what you tried in the app), the full path of your copy, the commit, lines for shared files, what needs a real mouse or keyboard, and what you didn't check.`
+
+async function readRoom($: EngineInterface, wait = 0): Promise<Room | undefined> {
+  const env = await $.process.hookEnv()
+  const r = await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${env.CLAUDE_PLUGIN_ROOT}/hooks/pc-room.ps1`,
+    '-Path', await $.session.cwd(), '-WaitMinutes', String(wait)], { timeoutMs: (wait + 1) * 60000 })
+  return r.exitCode === 0 ? JSON.parse(r.stdout) as Room : undefined
 }
 
-async function noteAgent($: EngineInterface, repo: Repo, sid: string, agentId: string) {
-  const ids = await agentsOf($, repo, sid)
-  if (!ids.includes(agentId)) await $.fs.write(`${repo.shared}/${sid}.agents`, JSON.stringify([...ids, agentId]))
+// The copy a subagent works in, if it's a lane.
+async function laneOf($: EngineInterface, agentId: string) {
+  const known = laneCopies.get(agentId)
+  if (known) return known
+  const cwd = lower((await $.agent.list()).find(a => a.id === agentId)?.cwd ?? '')
+  const i = cwd.indexOf(COPIES)
+  if (i < 0) return undefined
+  const copy = cwd.slice(0, i + COPIES.length) + cwd.slice(i + COPIES.length).split('/')[0]
+  if (`${lower(await $.session.cwd())}/`.startsWith(`${copy}/`)) return undefined // the chat itself works in this copy: an ordinary subagent
+  laneCopies.set(agentId, copy)
+  return copy
+}
+
+// shortcut: lanes of another chat count only through the memory they already use, fine until two chats swarm at the same moment.
+async function takeRoom($: EngineInterface, id: string): Promise<string | undefined> {
+  if (!roomRead || Date.now() - roomRead.at > ROOM_FRESH_MS) roomRead = { at: Date.now(), room: readRoom($).catch(() => undefined) }
+  const room = await roomRead.room
+  // One that died without a word would hold its place for good.
+  for (const a of await $.agent.list()) if (['completed', 'failed', 'killed'].includes(a.status)) liveLanes.delete(a.id)
+  // From here to the add() nothing waits, so lanes started in one message are counted one by one.
+  const busy = startingLanes.size + liveLanes.size
+  if (!room) return `house-rules stopped this lane: it couldn't read how much memory and disk this PC has left, so it can't rule out a crash. Do the pieces one at a time in the project folder.`
+  if (busy >= room.lanes) return `house-rules stopped this lane: this PC has room for ${room.lanes} lane(s) right now (set by ${room.limit}; free: ${room.commitFreeGB} GB memory with page file, ${room.ramFreeGB} GB RAM, ${room.diskFreeGB} GB disk) and ${busy} are running. Start it when a running lane reports back. With none running, do the pieces one at a time.`
+  startingLanes.add(id)
+  return undefined
+}
+
+async function startLane($: EngineInterface, e: ToolCallInput, next: (e: ToolCallInput) => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  const cwd = await $.session.cwd()
+  const head = await git($, cwd, 'rev-parse', 'HEAD')
+  await hideCopies($, cwd).catch(() => {})
+  const id = e.tool_use_id ?? `lane-${Date.now()}-${Math.random()}`
+  const full = await takeRoom($, id)
+  if (full) return { deny: full }
+  try {
+    const a = e as ToolCallInput & { prompt?: string }
+    return await next({ ...a, prompt: `${a.prompt ?? ''}${laneBrief(head ?? '(unknown)')}` } as ToolCallInput)
+  } finally { startingLanes.delete(id) }
+}
+
+// A message wakes a lane that had reported: it needs room like a new one. Its turn.start moves it from starting to live.
+async function wakeLane($: EngineInterface, e: ToolCallInput, next: (e: ToolCallInput) => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  const to = String((e as { to?: unknown }).to ?? '')
+  const id = (await $.agent.list()).find(a => a.id === to || a.name === to)?.id
+  if (!id || liveLanes.has(id) || !(await laneOf($, id))) return next(e)
+  const full = await takeRoom($, id)
+  if (full) return { deny: full }
+  const ran = await next(e)
+  if (ran.deny !== undefined || (ran as { isError?: boolean }).isError) startingLanes.delete(id)
+  return ran
+}
+
+// The copies sit inside the project: keep them out of `git status` (this clone only), so none is committed or shown as uncommitted.
+async function hideCopies($: EngineInterface, cwd: string) {
+  const [top, common] = (await git($, cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'))?.split('\n') ?? []
+  if (!top || !common || (await git($, top, 'check-ignore', '-q', '.claude/worktrees/x')) !== undefined) return
+  const file = `${common}/info/exclude`
+  const old = String(await $.fs.read(file).catch(() => ''))
+  if (!old.includes('.claude/worktrees/')) await $.fs.write(file, `${old}${old && !old.endsWith('\n') ? '\n' : ''}.claude/worktrees/\n`)
+}
+
+async function waitForRoom($: EngineInterface) {
+  const room = await readRoom($, 8).catch(() => undefined) // the engine ends a command at 10 minutes, and refuses a longer limit
+  if (room?.ok) return undefined
+  return `house-rules held this command: lanes are running and ${room ? `the PC is too low on memory or disk for another build or test (free: ${room.commitFreeGB} GB memory with page file, ${room.ramFreeGB} GB RAM, ${room.diskFreeGB} GB disk), and 8 minutes of waiting didn't free any` : `the PC's free memory couldn't be read`}. Close any app or build you started, do something light, then run it again.`
+}
+
+// What a lane may not do. shortcut: a shell command that writes a file elsewhere gets through; Join-Lanes.ps1 stops on a project folder that isn't clean.
+async function laneGuard($: EngineInterface, e: ToolCallInput, copy: string) {
+  const no = (what: string) => `house-rules stopped this: a lane ${what}`
+  if (e.tool === 'Agent' || e.tool === 'Task') return no(`doesn't start agents of its own (the main chat counts them against this PC's memory). Do it yourself, or report it.`)
+  const a = e as { file_path?: unknown; notebook_path?: unknown; command?: unknown }
+  if (EDITS.includes(e.tool)) {
+    const path = lower(String(a.file_path ?? a.notebook_path ?? ''))
+    const project = copy.slice(0, copy.indexOf(COPIES) + 1)
+    if (!path.startsWith(`${copy}/`) && (path.startsWith(project) || !path.includes('/appdata/local/temp/'))) return no(`changes files only in its own copy, ${copy}`)
+    if (path.endsWith('/changelog.md')) return no(`leaves the changelog to the main chat. Put your line in your report.`)
+    return undefined
+  }
+  if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return undefined
+  const command = String(a.command ?? '').replace(/[\\`]\r?\n/g, ' ')
+  if (PUBLISH.test(command) || PUSH.test(command) || GH_CHANGE.test(command)) return no(`never pushes, publishes or releases: the main chat ships every lane together.`)
+  if (/\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+(stash|worktree|tag)\b/.test(command)) return no(`doesn't use git stash, worktree or tag: every copy shares them. Commit in your copy instead.`)
+  if (/\btaskkill\b[^;&|\n]*\/im\b|\bStop-Process\b[^;&|\n]*-(Process)?Name\b|\bGet-Process\b[^;&\n]*\|\s*(Stop-Process|kill)\b|\bp?killall\b|\bpkill\b|\bbuild-server\s+shutdown\b/i.test(command))
+    return no(`stops programs only by process ID: by name it would also close the owner's copy and the other lanes'.`)
+  if (GIT_CHANGE.test(command) && !`${lower(await pushDir($, command, GIT_CHANGE, copy))}/`.startsWith(`${copy}/`)) return no(`uses git only in its own copy, ${copy}`)
+  return undefined
+}
+
+// --- several subagents, one release (owner's rule, 2026-12-21; proof instead of a promise since 2026-12-22) ---
+// The overlap gate compares chats; subagents of one chat share its ledger. So the ones that changed the project are listed in
+// <common git dir>/claude-work/<session>.agents. A release then needs: every lane joined or held back (joined.json, written by
+// Join-Lanes.ps1), and, after two or more, a "Joint review" subagent that really ran since the last of them finished (<session>.review).
+const REVIEW_SKIP = 'joint-review:owner-skipped'
+const REVIEW_CALLS = 3 // a review that read nothing isn't one
+type Noted = { id: string; at: number; copy?: string }
+
+async function agentsOf($: EngineInterface, repo: Repo, sid: string): Promise<Noted[]> {
+  const list = JSON.parse(String(await $.fs.read(`${repo.shared}/${sid}.agents`).catch(() => '[]'))) as (string | Noted)[]
+  return list.map(a => typeof a === 'string' ? { id: a, at: 0 } : a) // plain ids before 0.10.0
+}
+
+async function noteAgent($: EngineInterface, repo: Repo, sid: string, id: string, copy?: string) {
+  const others = (await agentsOf($, repo, sid)).filter(a => a.id !== id)
+  await $.fs.write(`${repo.shared}/${sid}.agents`, JSON.stringify([...others, { id, at: Date.now(), copy }]))
+}
+
+async function noteReview($: EngineInterface, agentId: string) {
+  const calls = agentCalls.get(agentId) ?? 0
+  const agent = (await $.agent.list()).find(a => a.id === agentId)
+  if (calls < REVIEW_CALLS || !/\bjoint review\b/i.test(agent?.description ?? '')) return
+  const repo = await projectRepo($, await $.session.cwd())
+  if (repo) await $.fs.write(`${repo.shared}/${await $.session.id()}.review`, String(Date.now()))
 }
 
 async function reviewGate($: EngineInterface, command: string): Promise<{ deny?: string; done?: () => Promise<void> }> {
   if (!PUBLISH.test(command)) return {}
+  const skip = command.includes(REVIEW_SKIP)
   try {
     const repo = await projectRepo($, await pushDir($, command, PUBLISH))
     if (!repo) return {}
     await ledgerLock // a subagent that just finished may still be being noted
-    const file = `${repo.shared}/${await $.session.id()}.agents`
-    const n = (await agentsOf($, repo, await $.session.id())).length
-    if (n >= 2 && !command.includes(REVIEW_OK)) return { deny: `house-rules stopped this release: ${n} subagents of this chat changed this project since its last release, and nothing has checked their work together. (1) Run one subagent review over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds. (3) Do one clean build and the project's smoke launch. (4) Re-run this same command with \`# ${REVIEW_OK}\` appended.` }
-    return n ? { done: () => $.fs.remove(file).catch(() => {}) } : {}
+    const sid = await $.session.id()
+    if (liveLanes.size && !skip) return { deny: `house-rules stopped this release: ${liveLanes.size} lane(s) are still working. Wait for their reports, then join them.` }
+    const agents = await agentsOf($, repo, sid)
+    if (!agents.length) return {}
+    const done = async () => { for (const f of ['agents', 'review']) await $.fs.remove(`${repo.shared}/${sid}.${f}`).catch(() => {}) }
+    if (skip) return { done }
+    const joined = JSON.parse(String(await $.fs.read(`${repo.shared}/joined.json`).catch(() => '{}'))) as Record<string, { status: string; at: number }>
+    const loose = agents.filter(a => a.copy && !(joined[a.copy] && (joined[a.copy]!.status === 'held' || (joined[a.copy]!.status === 'joined' && joined[a.copy]!.at >= a.at))))
+    if (loose.length) return { deny: `house-rules stopped this release: these lanes aren't in the project yet, or changed since they were joined:\n${loose.map(a => `- ${a.copy}${joined[a.copy!] ? ` (${joined[a.copy!]!.status})` : ''}`).join('\n')}\nJoin each with the parallel-work skill's Join-Lanes.ps1, or leave it out of this release with its -Hold and -Why.` }
+    const last = Math.max(...agents.map(a => a.at))
+    const reviewed = Number(await $.fs.read(`${repo.shared}/${sid}.review`).catch(() => 0))
+    if (agents.length >= 2 && reviewed < last) return { deny: `house-rules stopped this release: ${agents.length} subagents of this chat changed this project since its last release, and no joint review has run since the last of them finished. (1) Start one subagent whose description begins "Joint review", over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds in this chat. (3) Do one clean build and the project's smoke launch. (4) Run this same command again. Only if the owner says to skip the review, add \`# ${REVIEW_SKIP}\`.` }
+    return { done }
   } catch (err) {
-    return command.includes(REVIEW_OK) ? {} : { deny: `house-rules: the check for a combined review of this chat's subagents failed (${String(err).slice(0, 150)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_OK}\` added.` }
+    return skip ? {} : { deny: `house-rules: the check for a joint review of this chat's subagents failed (${String(err).slice(0, 150)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_SKIP}\` added and tell the owner why.` }
   }
 }
 
@@ -565,7 +706,7 @@ let subCalls = 0
 let subDelegated = false
 let subNudged = false
 const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. If a piece that will take 25 or more further steps is still ahead, the owner's standing rule sends it to a subagent (\`model: sonnet\` for a clear, narrow fix; model unset for a feature or a bug of unknown cause), and you say so in one line. If what's left is smaller, or is planning, checking or the final build and release, carry on here.`
-const LIST_NUDGE = `house-rules: this prompt may list several pieces of work. If it does, follow the owner's rule "Subagents: aimed, not for everything": list the pieces and the files each touches first. Under about 25 steps: do it in this chat, batched. Same files: one subagent for all of them. Clear, narrow fix: \`model: sonnet\`; feature or unknown cause: model unset. Pieces of 25+ steps sharing no files: 2-3 in parallel (read the parallel-work skill first). Then one combined review, one build, one release. Most short lists need no subagent at all.`
+const LIST_NUDGE = `house-rules: this prompt may list several pieces of work, or ask for a swarm. If it does: first list the pieces and the code each touches, and group the ones that meet in the same code. With 3 or more groups (2 if both are big), or when the owner says "swarm", load the parallel-work skill and run its Get-SwarmPlan.ps1, then follow its answer without asking: SWARM = start the lanes, ONE AT A TIME = the rule "Subagents: aimed, not for everything", ASK = the question box. If the owner asked for a swarm by name, swarm unless the PC has no room. Most short lists need no subagent at all.`
 
 function subCount(tool: string, agentId: string | undefined) {
   if (agentId) return // a subagent's own call
@@ -585,6 +726,14 @@ export const register: Register = on => {
     subCount(e.tool, e.agentId)
     if (waitAsked && (e.tool === 'Monitor' || ((e.tool === 'Bash' || e.tool === 'PowerShell') && (e as { run_in_background?: unknown }).run_in_background === true))) watcherArmed = true
     if (COMPUTER_USE.test(e.tool) && !(await isAway($))) return { deny: INPUT_DENY }
+    if (e.agentId) agentCalls.set(e.agentId, (agentCalls.get(e.agentId) ?? 0) + 1)
+    const lane = e.agentId ? await laneOf($, e.agentId) : undefined
+    if (lane) {
+      const reason = await laneGuard($, e, lane)
+      if (reason) return { deny: reason }
+    }
+    if (e.tool === 'Agent' && (e as { isolation?: unknown }).isolation === 'worktree') return startLane($, e, next)
+    if (e.tool === 'SendMessage') return wakeLane($, e, next)
     if (e.tool === 'AskUserQuestion') {
       // an answer picked in the question box ("Wait for the other chat") asks the same as a typed prompt
       const ran = await next(e)
@@ -607,8 +756,13 @@ export const register: Register = on => {
       const reason = await pushCheck($, command)
       if (reason) return { deny: reason }
     }
-    const gate = await overlapGate($, command)
-    const review = await reviewGate($, command)
+    if ((lane || liveLanes.size) && HEAVY.test(command)) {
+      const full = await waitForRoom($)
+      if (full) return { deny: full }
+    }
+    // a lane can't publish, and commits only in its own copy: the gates below are about the project folder
+    const gate = lane ? undefined : await overlapGate($, command)
+    const review = lane ? {} : await reviewGate($, command)
     const denied = [gate && 'deny' in gate ? gate.deny : undefined, review.deny].filter(Boolean)
     if (denied.length) return { deny: denied.join('\n\n') }
     running++
@@ -625,7 +779,7 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     subCalls = 0; subDelegated = false; subNudged = false
     const typed = e.text.replace(INJECTED, '')
-    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && (typed.match(LIST_LINE)?.length ?? 0) >= 3)
+    if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && ((typed.match(LIST_LINE)?.length ?? 0) >= 3 || /\bswarm/i.test(typed)))
       e = { ...e, context: [...(e.context ?? []), LIST_NUDGE] }
     if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && asksToWait(typed)) {
       waitAsked = true; watcherArmed = false
@@ -650,6 +804,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const ran = await next(e)
     if (e.agentId === undefined && !firstPrompt) firstPrompt = e.text.replace(/\s+/g, ' ').slice(0, 80)
+    if (e.agentId && await laneOf($, e.agentId).catch(() => undefined)) { liveLanes.add(e.agentId); startingLanes.delete(e.agentId) } // also one woken by a message
     const ready = baseline($).catch(() => undefined)
     loops.set(e.agentId ?? '', { paths: new Set(), commands: [], ready })
     return ran
@@ -659,13 +814,24 @@ export const register: Register = on => {
     const ran = await next(e)
     const loop = loops.get(e.agentId ?? '')
     loops.delete(e.agentId ?? '')
+    if (e.agentId) liveLanes.delete(e.agentId)
     if (loop) attribute($, loop, e.agentId).catch(() => {})
+    if (e.agentId && e.reason === 'answer') noteReview($, e.agentId).catch(() => {})
     if (e.agentId === undefined && waitAsked) {
       if (!watcherArmed) void $.prompt.submit({ text: WAIT_NUDGE }).catch(() => {})   // once: the next human prompt starts over
       waitAsked = false
     }
     refresh($).catch(() => {})
     if (home) syncChats($).catch(() => {})
+    return ran
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const ran = await next(e)
+    if (startingLanes.has(e.tool_use_id)) {
+      if (ran.agentId) liveLanes.add(ran.agentId) // before it leaves startingLanes, so it's never uncounted
+      startingLanes.delete(e.tool_use_id)
+    }
     return ran
   })
 

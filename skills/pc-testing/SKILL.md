@@ -13,6 +13,12 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - Don't touch what the owner shares with the test: save and restore the whole clipboard (every format, not just its text) if a test uses it, keep test files in the build or scratch folder, and close every test window and process when done.
 - Simply opening the app's windows can take the owner's focus, with no input sent at all: once they've been idle a little while, Windows stops guarding the foreground, so any Activate or Focus call in the app wins it. house-rules warns when a project app takes the foreground; then stop sending anything to that window.
 
+## Where to test
+
+- **Ordinary work:** on the Hyper-V test PC, once it's set up (`G:\TestPC`), real mouse and keyboard included, so the owner is never asked to step away. Until then, or when something needs this PC (real drives, phones, its speed), here in background test mode.
+- **Swarms (several lanes at once):** here on the owner's desktop, each lane testing its own build at the same time in background test mode, because the test PC would make them queue. This is the owner's choice (2026-12-22). It needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`; see its `docs\notes\testing.md`). An app that can't gets its self-test only, and one launch of the combined build.
+- A real mouse and keyboard can't be shared, so those checks are never done per lane: collect them and do them once, on the combined build.
+
 ## Background test mode (try this first)
 
 Drive the app with no real input and no focus, and ask the owner to step away only for what truly needs a physical mouse or keyboard (drag-select, the physical Win key, hover tooltips).
