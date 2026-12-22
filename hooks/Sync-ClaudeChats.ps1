@@ -5,7 +5,9 @@ starts and after each reply; Get-ClaudeRules.ps1 runs it at sign-in. It never as
 - Chats are stored by their folder relative to Projects (Perch\, and _root\ for Projects itself), and each computer
   maps them back to its own Projects folder, wherever that is. Chats from folders outside Projects stay on their
   computer, and so does every memory folder (memory is per computer).
-- Transcripts only grow, so when both sides have a file the larger one wins. Nothing is ever deleted on either side.
+- Transcripts only grow, so when both sides have a file the larger one wins. No chat is ever deleted on either side.
+- Project handoffs (<Project>\.claude\handoffs, done\ included) travel too, in _handoffs\<Project>. The newer copy wins,
+  one resumed anywhere moves to done\ everywhere, and no project folder is created for them.
 - The repo holds one commit, the current snapshot, replaced on each push: no history piles up.
 Last result: ~\.claude\claude-chats.log
 #>
@@ -26,6 +28,80 @@ function Get-PackKb { $line = Invoke-Git count-objects -v | Where-Object { $_ -l
 function Copy-Chat($from, $to) {
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
     [IO.File]::Copy($from, $to, $true)
+}
+
+# Handoffs hold paths and notes that must never go public: none is written into a repo that doesn't ignore them.
+function Test-HandoffsIgnored($project) {
+    if (-not (Test-Path -LiteralPath "$project\.git")) { return $true }
+    & git.exe -C $project check-ignore -q .claude/handoffs/x.md 2>$null
+    if (-not $LASTEXITCODE) { return $true }
+    $exclude = "$(& git.exe -C $project rev-parse --git-path info/exclude 2>$null)"  # this clone only, nothing tracked changes
+    if (-not $exclude) { return $false }
+    if (-not [IO.Path]::IsPathRooted($exclude)) { $exclude = Join-Path $project $exclude }
+    try { New-Item -ItemType Directory -Force (Split-Path $exclude) | Out-Null; [IO.File]::AppendAllText($exclude, "`n.claude/handoffs/`n") } catch { return $false }
+    & git.exe -C $project check-ignore -q .claude/handoffs/x.md 2>$null
+    -not $LASTEXITCODE
+}
+
+# <Project>\.claude\handoffs travels in the repo's _handoffs\<Project>, apart from the chat folders. Handoffs get
+# edited (so the newer copy wins, not the larger) and move to done\ when resumed (so done on one side is done on all).
+function Sync-Handoffs($times) {
+    $root = Join-Path $Repo '_handoffs'
+    $names = @{}
+    foreach ($d in Get-ChildItem -LiteralPath $Projects -Directory -ErrorAction SilentlyContinue) {
+        if (Test-Path -LiteralPath (Join-Path $d.FullName '.claude\handoffs')) { $names[$d.Name] = $true }
+    }
+    foreach ($d in Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue) { $names[$d.Name] = $true }
+    $pulled = 0; $sent = 0
+    foreach ($name in @($names.Keys)) {
+        $project = Join-Path $Projects $name
+        $here = Test-Path -LiteralPath $project  # a project this computer doesn't have waits in the repo
+        $repoDir = Join-Path $root $name
+        $localDir = Join-Path $project '.claude\handoffs'
+        $sides = @($repoDir); if ($here) { $sides += $localDir }
+        # git keeps no file times: put the recorded ones back, so newer can be told from older.
+        foreach ($f in Get-ChildItem -LiteralPath $repoDir -Recurse -File -Force -ErrorAction SilentlyContinue) {
+            $t = $times["_handoffs/$name/$($f.FullName.Substring($repoDir.Length + 1) -replace '\\', '/')"]
+            if ($t) { $f.LastWriteTimeUtc = [datetime]::new($t, 'Utc') }
+        }
+        $done = foreach ($side in $sides) { Get-ChildItem -LiteralPath (Join-Path $side 'done') -File -Force -ErrorAction SilentlyContinue | ForEach-Object Name }
+        foreach ($side in $sides) {
+            foreach ($n in $done) {
+                $open = Join-Path $side $n; $to = Join-Path $side "done\$n"
+                if (-not (Test-Path -LiteralPath $open -PathType Leaf)) { continue }
+                try {
+                    if (-not (Test-Path -LiteralPath $to) -or (Get-Item -LiteralPath $open).LastWriteTimeUtc -gt (Get-Item -LiteralPath $to).LastWriteTimeUtc) {
+                        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+                        Move-Item -LiteralPath $open $to -Force -ErrorAction Stop
+                    } else { Remove-Item -LiteralPath $open -Force -ErrorAction Stop }  # an older copy of the done one
+                } catch { }
+            }
+        }
+        $files = @{}
+        foreach ($side in $sides) {
+            foreach ($f in Get-ChildItem -LiteralPath $side -Recurse -File -Force -ErrorAction SilentlyContinue) { $files[$f.FullName.Substring($side.Length + 1)] = $true }
+        }
+        $safe = $null
+        foreach ($rel in $files.Keys) {
+            $mine = Join-Path $localDir $rel; $theirs = Join-Path $repoDir $rel
+            try {
+                if ($here) {
+                    $l = Get-Item -LiteralPath $mine -Force -ErrorAction SilentlyContinue
+                    $r = Get-Item -LiteralPath $theirs -Force -ErrorAction SilentlyContinue
+                    $differ = -not $l -or -not $r -or (Get-FileHash -LiteralPath $mine).Hash -ne (Get-FileHash -LiteralPath $theirs).Hash
+                    if ($l -and (-not $r -or ($differ -and $l.LastWriteTimeUtc -gt $r.LastWriteTimeUtc))) {
+                        Copy-Chat $mine $theirs
+                        $sent++
+                    } elseif ($differ) {
+                        if ($null -eq $safe) { $safe = Test-HandoffsIgnored $project }
+                        if ($safe) { Copy-Chat $theirs $mine; $pulled++ }
+                    }
+                }
+                $times["_handoffs/$name/$($rel -replace '\\', '/')"] = (Get-Item -LiteralPath $theirs -Force -ErrorAction Stop).LastWriteTimeUtc.Ticks
+            } catch { }
+        }
+    }
+    $pulled; $sent
 }
 
 function Sync-Once {
@@ -62,8 +138,9 @@ function Sync-Once {
     foreach ($d in Get-ChildItem -LiteralPath $Repo -Directory -Force | Where-Object Name -ne '.git') {
         if (-not $pairs.ContainsKey($d.Name)) { $pairs[$d.Name] = Join-Path $Chats $(if ($d.Name -eq '_root') { $prefix } else { "$prefix-$($d.Name)" }) }
     }
+    $pairs.Remove('_handoffs')  # not chats (0.8.0 and older copied it into a chat folder: leave that behind)
 
-    $pulled = 0; $sent = 0
+    $pulled, $sent = Sync-Handoffs $times
     foreach ($key in @($pairs.Keys)) {
         $localDir = $pairs[$key]; $repoDir = Join-Path $Repo $key
         $files = @{}
