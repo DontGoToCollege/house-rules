@@ -61,6 +61,17 @@ try {
   check('waiting on another chat is noticed', (await say('wait for the other chat to release')).includes('Waiting on another chat'))
   check('a session report is not the owner', !(await say('<side-sessions-event>wait for the other chat</side-sessions-event>')).includes('Waiting on another chat'))
 
+  // --- how many agents (this project has no past agents, so the typical figures) ---
+  const plan = (lanes, room = 8) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', '0', '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
+  for (const [name, lanes, want, room] of [
+    ['eight small fixes share four agents', 'S,S,S,S,S,S,S,S', /^SWARM : 4 agents/],
+    ['three small fixes are not worth it', 'S,S,S', /^ONE AT A TIME/],
+    ['tied requests stay together', 'S+S,M,M,M', /^SWARM[\s\S]*1S\+2S/],
+    ['no more agents than the PC has room for', 'M,M,M,M,M,M', /: 3 agents is the best/, 3],
+    ['no room, no swarm', 'L,L,L,L', /^ONE AT A TIME/, 1],
+    ['eight normal fixes get an agent each', 'M,M,M,M,M,M,M,M', /8 agents: .*best/],
+  ]) { const got = plan(lanes, room); check(name, want.test(got), got) }
+
   // --- starting lanes: room for two, three asked for in one message ---
   const copies = ['one', 'two', 'three'].map(n => `${top}/.claude/worktrees/${n}`)
   const start = i => call({ tool: 'Agent', description: `lane ${i}`, prompt: 'do it', isolation: 'worktree', tool_use_id: `lane${i}` }, async x => {

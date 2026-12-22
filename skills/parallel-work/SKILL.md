@@ -11,16 +11,16 @@ Each lane is a subagent in its own copy of the project. The owner's rule: a slow
 1. List the requests, each with what "done" looks like. Requests for different projects don't share a swarm: use one session per project, each with its own release.
 2. Group them into lanes by the code they touch. Different files, or different parts of one file: separate lanes. The same function or behaviour, or one needing the other's result: one lane.
 3. Shared lists (changelog, version, a menu, a settings page) stay with the main chat: lanes report the line to add.
-4. Size each lane: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
+4. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
 
 ## 2. Ask the calculator
 Get the usage figures from `mcp__ccd_session_mgmt__get_usage` if it's there, then:
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Get-SwarmPlan.ps1" -Project "<project folder>" -Lanes M,M-sonnet,S,L -FiveHourUsed <n> -WeeklyUsed <n>
+powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Get-SwarmPlan.ps1" -Project "<project folder>" -Lanes M,M-sonnet,S+S,L -FiveHourUsed <n> -WeeklyUsed <n>
 ```
 
-It weighs the project's own past subagent times, the lanes, this PC's free memory and disk, and the usage left. Say its answer in one line and go:
+One entry per request, `+` between requests that have to share an agent. It tries every number of agents this PC has room for, lets requests share an agent where that's the better trade of time for tokens, and says which share. Swap requests of the same size so the ones in the same area of the code are together. Say its answer in one line and go:
 - `SWARM`: start, no need to ask.
 - `ONE AT A TIME`: do them the usual way ("Subagents: aimed, not for everything").
 - `ASK`: question box, with its reason.
@@ -29,7 +29,8 @@ If the owner asked for a swarm by name, swarm whatever it says about time and to
 
 ## 3. Start the lanes
 - The chat has to be in the project's folder, with its own work committed (copies start from the last commit on this PC, pushed or not). If another chat has uncommitted work here, don't commit it: wait for that chat, or go one at a time.
-- Start as many as the calculator gives in one message, `isolation: "worktree"`. Start the next when one reports back.
+- Start the calculator's agents in one message, `isolation: "worktree"`. Start the next when one reports back.
+- An agent with several requests does them one after another and commits each by itself, so its report covers each one.
 - The brief: what to build or fix, what done looks like, where to look first, which code is this lane's and what the other lanes are working on, plus the project's build and self-test commands. house-rules adds the lane rules (own copy, background testing on this desktop, commit, report as PASS, ISSUES or BLOCKED), so don't repeat them.
 - Lanes test at the same time on this desktop, not on the test PC: there's only one of that.
 

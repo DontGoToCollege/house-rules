@@ -1,74 +1,110 @@
-<# Is a swarm worth it for these requests, on this project and this PC, right now?
+<# Is a swarm worth it for these requests, on this project and this PC, right now, and how many agents should share them?
 
-    Get-SwarmPlan.ps1 -Project <folder> -Lanes S,M,M-sonnet,L [-FiveHourUsed 7 -WeeklyUsed 40]
+    Get-SwarmPlan.ps1 -Project <folder> -Lanes S,S,M,S+S,L-sonnet [-FiveHourUsed 7 -WeeklyUsed 40]
 
-One entry per lane: S = a small, clear fix; M = a normal fix or small feature; L = a big feature. "-sonnet" when that lane runs on Sonnet.
-Minutes per size come from the project's own past subagents (8 or more that edited files), else from FileHub's in Dec 2026.
-The usage figures are percentages from the app's usage tool. The answer is SWARM, ONE AT A TIME or ASK, with the numbers behind it. #>
-param([Parameter(Mandatory)][string]$Project, [Parameter(Mandatory)][string[]]$Lanes, [double]$FiveHourUsed = -1, [double]$WeeklyUsed = -1)
+One entry per request: S = a small, clear fix; M = a normal fix or small feature; L = a big feature. "-sonnet" when it runs on Sonnet.
+"+" ties requests that touch the same code: they always share an agent.
+It tries every number of agents the PC has room for, sharing out the requests evenly, and picks the one worth most, counting 1% more
+tokens as one minute: another agent is only added when the time it saves beats what it costs.
+Minutes and token costs come from the project's own past subagents (8 or more that edited files), else from FileHub's in Dec 2026.
+The usage figures are percentages from the app's usage tool. -Room pretends the PC has room for that many agents.
+The answer is SWARM, ONE AT A TIME or ASK, with the numbers behind it. #>
+param([Parameter(Mandatory)][string]$Project, [Parameter(Mandatory)][string[]]$Lanes, [double]$FiveHourUsed = -1, [double]$WeeklyUsed = -1, [int]$Room = -1)
 $ErrorActionPreference = 'Stop'
-$worthMinutes = 10; $percentPerMinute = 1                 # worth it: saves at least 10 minutes, and each minute saved costs at most 1% more tokens
-$windowUnits = 6                                          # the owner's budget per 5-hour window: six normal fixes
-$units = @{ S = 0.5; M = 1; L = 3 }
+$worthMinutes = 10; $minutesPerPercent = 1.0    # worth it: saves at least 10 minutes, and 1% more tokens has to buy at least a minute
+$windowFixes = 6                                # the owner's budget per 5-hour window: six normal fixes
+$review = 0.35; $joining = 0.045                # millions of tokens (as below): the joint review, and the main chat handling one agent's report
 
-$list = @($Lanes -split '[,\s]+' | Where-Object { $_ })
-foreach ($l in $list) { if ($l -notmatch '^[SML](-sonnet)?$') { throw "Lane '$l' isn't S, M or L (with -sonnet if it runs on Sonnet)." } }
-$sizes = @($list | ForEach-Object { $_.Substring(0, 1).ToUpper() })
-
-# Working minutes of one subagent: gaps over 5 minutes (a limit, a sleeping PC, waiting on the owner) count as 5.
-function Get-Minutes($file) {
-    $last = $null; $sum = 0.0; $edits = $false
+# One subagent's working minutes and its cost in millions of plain input tokens (cache writes count 2 or 1.25, cache reads 0.1, output 5).
+# Gaps over 5 minutes (a limit, a sleeping PC, waiting on the owner) count as 5.
+function Get-Past($file) {
+    $last = $null; $sum = 0.0; $edits = $false; $use = @{}
     foreach ($line in [IO.File]::ReadLines($file)) {
         if (-not $edits -and $line -match '"name":"(Edit|Write)"') { $edits = $true }
         $m = [regex]::Match($line, '"timestamp":"([^"]+)"')
-        if (-not $m.Success) { continue }
-        $t = [datetime]::Parse($m.Groups[1].Value, [cultureinfo]::InvariantCulture)
-        if ($last) { $sum += [math]::Min(5.0, [math]::Max(0.0, ($t - $last).TotalMinutes)) }
-        $last = $t
+        if ($m.Success) {
+            $t = [datetime]::Parse($m.Groups[1].Value, [cultureinfo]::InvariantCulture)
+            if ($last) { $sum += [math]::Min(5.0, [math]::Max(0.0, ($t - $last).TotalMinutes)) }   # 0.0, not 0: whole numbers pick the rounding version
+            $last = $t
+        }
+        $at = $line.IndexOf('"usage":{')
+        if ($at -lt 0) { continue }
+        $id = [regex]::Match($line, '"id":"(msg_[^"]+)"').Groups[1].Value
+        $n = { param($name) $v = [regex]::Match($line.Substring($at), "`"$name`":(\d+)"); if ($v.Success) { [double]$v.Groups[1].Value } else { 0.0 } }
+        $written = & $n 'cache_creation_input_tokens'; $hour = & $n 'ephemeral_1h_input_tokens'
+        $use[$id] = (& $n 'input_tokens') + 2 * $hour + 1.25 * ($written - $hour) + 0.1 * (& $n 'cache_read_input_tokens') + 5 * (& $n 'output_tokens')
     }
-    if ($edits) { $sum }
+    if ($edits -and $use.Count -ge 4) { [pscustomobject]@{ minutes = $sum; cost = ($use.Values | Measure-Object -Sum).Sum / 1e6 } }
 }
-$minutes = @{ S = 5; M = 14; L = 28 }; $from = 'typical figures (too few past subagents in this project)'
+$minutes = @{ S = 8.0; M = 14.0; L = 29.0 }; $start = 0.07; $perMinute = 0.086; $from = 'typical figures (too few past subagents in this project)'
 $chats = Join-Path $HOME (".claude\projects\" + ([IO.Path]::GetFullPath($Project).TrimEnd('\') -replace '[^A-Za-z0-9]', '-'))
 $files = @(Get-ChildItem "$chats\*\subagents\agent-*.jsonl" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 40)
-$past = @($files | ForEach-Object { Get-Minutes $_.FullName } | Sort-Object)
+$past = @($files | ForEach-Object { Get-Past $_.FullName } | Sort-Object minutes)
 if ($past.Count -ge 8) {
-    $at = { param($p) [math]::Max(2.0, [math]::Round($past[[int][math]::Floor($p * ($past.Count - 1))], 1)) }
+    $at = { param($p) [math]::Max(2.0, [math]::Round($past[[int][math]::Floor($p * ($past.Count - 1))].minutes, 1)) }
     $minutes = @{ S = & $at 0.2; M = & $at 0.5; L = & $at 0.85 }; $from = "$($past.Count) past subagents in this project"
+    # Straight line through cost against minutes: what starting one costs, and each minute.
+    $mx = ($past | Measure-Object minutes -Average).Average; $my = ($past | Measure-Object cost -Average).Average
+    $sxy = 0.0; $sxx = 0.0; foreach ($p in $past) { $sxy += ($p.minutes - $mx) * ($p.cost - $my); $sxx += ($p.minutes - $mx) * ($p.minutes - $mx) }
+    if ($sxx -gt 0 -and $sxy -gt 0) { $perMinute = $sxy / $sxx; $start = [math]::Min(0.2, [math]::Max(0.065, $my - $perMinute * $mx)) }   # 0.065: what an agent's first step alone costs
 }
 
-$room = & (Join-Path $PSScriptRoot '..\..\hooks\pc-room.ps1') -Path $Project | ConvertFrom-Json
-$n = $list.Count; $slots = [math]::Min($n, $room.lanes)
-$sum = ($sizes | ForEach-Object { $minutes[$_] } | Measure-Object -Sum).Sum
-$serial = $sum + 4                                        # one build, smoke launch and release at the end
-$swarm = 0
-if ($slots -ge 1) {
-    $slot = @(0.0) * $slots                               # longest first, each to the lane slot that frees up first
-    foreach ($t in ($sizes | ForEach-Object { $minutes[$_] } | Sort-Object -Descending)) {
-        $i = [array]::IndexOf($slot, ($slot | Measure-Object -Minimum).Minimum); $slot[$i] += $t
+# The requests, tied ones together.
+$jobs = @(); $number = 0; $alone = 0.0
+foreach ($entry in @($Lanes -split '[,\s]+' | Where-Object { $_ })) {
+    $job = [pscustomobject]@{ names = @(); minutes = 0.0; sonnet = $entry -like '*-sonnet*' }
+    foreach ($r in $entry -split '\+') {
+        if ($r -notmatch '^[SML](-sonnet)?$') { throw "'$r' isn't S, M or L (with -sonnet if it runs on Sonnet)." }
+        $size = $r.Substring(0, 1).ToUpper(); $number++
+        $job.names += "$number$size"; $job.minutes += $minutes[$size]
+        # One after another, a small fix is done by the main chat itself; a bigger one starts an agent there too.
+        $alone += $(if ($r -like '*-sonnet') { 0.5 } else { 1.0 }) * ($perMinute * $minutes[$size] + $(if ($size -eq 'S') { 0 } else { $start }))
     }
-    # 20% slower side by side; 2 to plan, 1.5 per lane to join, build and self-test, 5 for the joint review, 4 to release
-    $swarm = 1.2 * ($slot | Measure-Object -Maximum).Maximum + 2 + 1.5 * $n + 5 + 4
+    $jobs += $job
 }
-$saves = $serial - $swarm
-$cost = ($list | ForEach-Object { $units[$_.Substring(0, 1).ToUpper()] * $(if ($_ -like '*-sonnet') { 0.5 } else { 1 }) } | Measure-Object -Sum).Sum
-# Extra over doing them one after another: the joint review, starting an agent for a small piece the chat would have done itself, joining.
-$extraUnits = 0.3 + 0.1 * @($sizes | Where-Object { $_ -eq 'S' }).Count + 0.03 * $n
-$extra = $extraUnits / $cost
+$jobs = @($jobs | Sort-Object minutes -Descending)
+$serial = ($jobs | Measure-Object minutes -Sum).Sum + 4            # one build, smoke launch and release at the end
+
+$pc = & (Join-Path $PSScriptRoot '..\..\hooks\pc-room.ps1') -Path $Project | ConvertFrom-Json
+if ($Room -ge 0) { $pc.lanes = $Room; $pc.limit = '-Room' }
+
+# The requests over $count agents, longest first, each to the least busy agent on the same model. Agents stay within the length of a big
+# feature, the longest there are figures for, unless $any. Nothing when it can't be done.
+function Get-Split([int]$count, [switch]$any) {
+    $agents = @(1..$count | ForEach-Object { [pscustomobject]@{ names = @(); minutes = 0.0; sonnet = $false } })
+    foreach ($j in $jobs) {
+        $to = $agents | Where-Object { -not $_.names -or ($_.sonnet -eq $j.sonnet -and ($any -or $_.minutes + $j.minutes -le $minutes.L)) } | Sort-Object minutes | Select-Object -First 1
+        if (-not $to) { return }
+        $to.names += $j.names; $to.minutes += $j.minutes; $to.sonnet = $j.sonnet
+    }
+    $cost = $review; foreach ($a in $agents) { $cost += $joining + $(if ($a.sonnet) { 0.5 } else { 1.0 }) * ($start + $perMinute * $a.minutes) }
+    # 20% slower side by side; 2 to plan, 1.5 per agent to join, build and self-test, 5 for the joint review, 4 to release
+    $time = 1.2 * ($agents | Measure-Object minutes -Maximum).Maximum + 2 + 1.5 * $count + 5 + 4
+    $extra = 100 * ($cost - $alone) / $alone
+    [pscustomobject]@{ agents = $agents; count = $count; time = $time; cost = $cost; saves = $serial - $time; extra = $extra; worth = $serial - $time - $minutesPerPercent * $extra }
+}
+$most = [math]::Min($jobs.Count, $pc.lanes)
+$plans = @(if ($most -ge 2) { 2..$most | ForEach-Object { Get-Split $_ } })
+if (-not $plans -and $most -ge 2) { $plans = @(2..$most | ForEach-Object { Get-Split $_ -any }) }
+$best = $plans | Sort-Object @{ e = 'worth'; Descending = $true }, count | Select-Object -First 1
 
 $why = @()
-if ($slots -lt 2) { $verdict = 'ONE AT A TIME'; $why += "this PC has room for $($room.lanes) lane(s) now (held back by $($room.limit))" }
-elseif ($n -lt 2) { $verdict = 'ONE AT A TIME'; $why += 'there is only one lane' }
-elseif ($saves -lt $worthMinutes) { $verdict = 'ONE AT A TIME'; $why += 'it saves too little time' }
-elseif (100 * $extra -gt $percentPerMinute * $saves) { $verdict = 'ONE AT A TIME'; $why += 'the extra tokens are too much for the time saved' }
-else { $verdict = 'SWARM'; $why += 'it saves enough time for the extra tokens' }
-if ($verdict -eq 'SWARM') {
-    $left = $windowUnits * (100 - $FiveHourUsed) / 100
-    if ($WeeklyUsed -ge 90) { $verdict = 'ASK'; $why += "the weekly limit is $WeeklyUsed% used, so lanes could stop half-way" }
-    if ($FiveHourUsed -ge 0 -and $cost + $extraUnits -gt $left) { $verdict = 'ASK'; $why += "it needs about $([math]::Round($cost + $extraUnits, 1)) fixes' worth of usage and this 5-hour window has about $([math]::Round($left, 1)) left" }
+if ($pc.lanes -lt 2) { $verdict = 'ONE AT A TIME'; $why += "this PC has room for $($pc.lanes) agent(s) now (held back by $($pc.limit))" }
+elseif (-not $best) { $verdict = 'ONE AT A TIME'; $why += 'everything belongs in one agent' }
+elseif ($best.saves -lt $worthMinutes) { $verdict = 'ONE AT A TIME'; $why += 'it saves too little time' }
+elseif ($best.worth -lt 0) { $verdict = 'ONE AT A TIME'; $why += 'the extra tokens are too much for the time saved' }
+else {
+    $verdict = 'SWARM'; $why += "$($best.count) agents is the best trade of time for tokens"
+    $fix = $start + $perMinute * $minutes.M; $needs = $best.cost / $fix; $left = $windowFixes * (100 - $FiveHourUsed) / 100
+    if ($WeeklyUsed -ge 90) { $verdict = 'ASK'; $why += "the weekly limit is $WeeklyUsed% used, so agents could stop half-way" }
+    if ($FiveHourUsed -ge 0 -and $needs -gt $left) { $verdict = 'ASK'; $why += "it needs about $([math]::Round($needs, 1)) normal fixes' worth of usage and this 5-hour window has about $([math]::Round($left, 1)) left" }
     if ($FiveHourUsed -lt 0 -or $WeeklyUsed -lt 0) { $why += 'usage limits not checked: pass -FiveHourUsed and -WeeklyUsed' }
 }
 "$verdict : $($why -join '; ')"
-"One at a time: about $([math]::Round($serial)) min. Swarm: about $([math]::Round($swarm)) min, $slots at a time. Saves about $([math]::Round($saves)) min for about $([math]::Round(100 * $extra))% more tokens."
-"Sizes: S $($minutes.S), M $($minutes.M), L $($minutes.L) min, from $from."
-"PC: room for $($room.lanes) lanes (set by $($room.limit)); free: $($room.commitFreeGB) GB memory with page file, $($room.ramFreeGB) GB RAM, $($room.diskFreeGB) GB disk; $($room.threads) threads."
+"One at a time: about $([math]::Round($serial)) min."
+foreach ($p in $plans) {
+    "$($p.count) agents: about $([math]::Round($p.time)) min, saves $([math]::Round($p.saves)), $([math]::Round($p.extra))% more tokens$(if ($p -eq $best) { '  <- best' })"
+}
+if ($verdict -ne 'ONE AT A TIME') { "Agents (swap requests of the same size so ones near each other share): $(($best.agents | ForEach-Object { $_.names -join '+' }) -join ' | ')" }
+"Sizes: S $($minutes.S), M $($minutes.M), L $($minutes.L) min; starting an agent costs as much as $([math]::Round($start / $perMinute, 1)) min of its work. From $from."
+"PC: room for $($pc.lanes) agents (set by $($pc.limit)); free: $($pc.commitFreeGB) GB memory with page file, $($pc.ramFreeGB) GB RAM, $($pc.diskFreeGB) GB disk; $($pc.threads) threads."
