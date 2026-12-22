@@ -769,7 +769,7 @@ export const register: Register = on => {
     let ran: ToolCallResult
     try { ran = await next(e) } finally { running--; lastEnd = Date.now() }
     if (gate && 'context' in gate) ran = { ...ran, context: [...(ran.context ?? []), gate.context] }
-    await review.done?.()
+    if (ran.deny === undefined && !(ran as { isError?: boolean }).isError) await review.done?.() // a release that failed or was stopped keeps its proof for the next try
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})
     return subNudge(await focusWarning($, ran))
   }).catch(($, e, next) =>
