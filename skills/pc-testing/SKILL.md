@@ -15,11 +15,33 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 
 ## Where to test
 
-- **Ordinary work:** on the Hyper-V test PC, once it's set up (`G:\TestPC`), real mouse and keyboard included, so the owner is never asked to step away. Until then, or when something needs this PC (real drives, phones, its speed), here in background test mode.
+- **Ordinary work:** on the Hyper-V test PC (next section), real mouse and keyboard included, so the owner is never asked to step away. On a computer that has no `G:\TestPC`, or when something needs this PC (real drives, phones, several monitors, its speed), here in background test mode.
 - **Swarms (several lanes at once):** here on the owner's desktop, each lane testing its own build at the same time in background test mode, because the test PC would make them queue. This is the owner's choice (2026-12-22). It needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`; see its `docs\notes\testing.md`). An app that can't gets its self-test only, and one launch of the combined build.
 - A real mouse and keyboard can't be shared, so those checks are never done per lane: collect them and do them once, on the combined build.
 
-## Background test mode (try this first)
+## The test PC
+
+A Windows 11 PC inside this one, driven from outside through its virtual mouse, keyboard and screen: nothing reaches the owner's input, focus or clipboard. It needs an administrator shell (Claude's already is one on the owner's PC).
+
+```powershell
+Import-Module G:\TestPC\TestPC.psm1
+Enter-TestPC 'FileHub 0.3.240'            # borrow it: clean desktop in about 10 seconds; refuses if another chat has it
+$app = Copy-ToTestPC C:\path\App.exe       # lands in C:\Test; zip a folder first, Expand-Archive it inside
+Start-TestApp $app '--some-argument'       # opens on its visible desktop; -Admin for administrator, no prompt
+Invoke-TestClick 500 400                   # -Button 2 for right, -Double; Invoke-TestDrag x1 y1 x2 y2; Move-TestMouse to hover
+Send-TestText 'hello'; Send-TestKeys 0x11,0x53   # text; keys held together (Ctrl+S)
+Invoke-TestPC { Get-Content C:\Test\log.txt }     # run anything inside and read the answer
+Save-TestScreen C:\scratch\shot.png        # half-size picture; positions are always in 1920x1080
+Exit-TestPC                                # always, also after a failure: wipes the test and frees its memory
+```
+
+- **Always `Exit-TestPC` when done**, in a `finally` when it's one script. Everything inside is thrown away, so copy out what matters first (`Invoke-TestPC { Get-Content ... }`). A borrow older than 2 hours counts as forgotten.
+- `Invoke-TestPC` runs behind the desktop: it can read files and processes but not see windows. For UI Automation, run the script with `Start-TestApp powershell.exe '-File C:\Test\check.ps1'`, write to a file, then read the file.
+- Check through text first here too; a picture only when how it looks is the question.
+- It has no .NET or other extras installed, on purpose: an app that won't start there won't start on a stranger's PC either.
+- **FileHub's index:** its second drive, "Lookalike", has the folders, file names and dates of the owner's data drives with every file empty. Good for indexing, search, sorting by name or date, and change tracking; not for sizes, previews or real drive speed. The names are private: never put them in a commit, release or screenshot that leaves this PC.
+- The Windows trial ends 2027-03-22. To rebuild it, or to build one on another computer, follow `test-pc\README.md` in `claude-rules`.
+## Background test mode (try this first when testing here)
 
 Drive the app with no real input and no focus, and ask the owner to step away only for what truly needs a physical mouse or keyboard (drag-select, the physical Win key, hover tooltips).
 
