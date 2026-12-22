@@ -45,6 +45,7 @@ Exit-TestPC                                # always, also after a failure: wipes
 
 Drive the app with no real input and no focus, and ask the owner to step away only for what truly needs a physical mouse or keyboard (drag-select, the physical Win key, hover tooltips).
 
+- **house-rules stops a test copy started without its app's test flag** (`--test`, else `--smoke` or `--selftest`), for every project, in the chat and in agents: a copy without it once removed the owner's sign-in task and changed PATH. Write the flag out in every launch, also the ones that only send a command to a running copy. In test mode an app never touches sign-in, PATH, the registry, hotkeys, hooks or the tray, and it's in test mode by itself when it runs from a build folder or an agent's copy.
 - Give each app a `--test` launch mode: every window opens off-screen, never Topmost, with `WS_EX_NOACTIVATE` set before its first Show; popups that normally close when they lose focus stay open; Activate and Focus calls are skipped.
 - Add an in-app command to fill a text box (a second launch such as `App.exe --set-text BoxName "text"`) instead of typing or SetValue.
 - Check the foreground window (`GetForegroundWindow`) is unchanged after every step; if it changed, stop and fix the app's test mode first.

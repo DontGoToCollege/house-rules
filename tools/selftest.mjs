@@ -251,6 +251,45 @@ try {
   git(rules, 'rm', '-q', 'old.cs'); git(rules, 'commit', '-qm', 'drop')
   const stale = await publish()
   check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
+  // --- a test copy of an app starts in its test mode ---
+  const apps = `${home}/Music/Claude/Projects`
+  for (const [app, code] of [['Tester', 'args.Contains("--test")'], ['Smoker', 'if (a == "--smoke" || a == "--selftest")'], ['Plain', 'nothing']]) {
+    put(`${apps}/${app}/src/App.cs`, code); execFileSync('git', ['init', '-q', `${apps}/${app}`])
+  }
+  const dev = app => `${apps}/${app}/src/${app}/bin/Debug/net10.0-windows/${app}.exe`, back = p => p.replace(/\//g, '\\')
+  put(`${home}/scratch/bad.ps1`, 'param($Exe, $Out)\n$p = Start-Process $Exe -ArgumentList "--tray" -PassThru\n')
+  put(`${home}/scratch/good.ps1`, 'param($Exe)\n& $Exe --test @args\n')
+  const T = dev('Tester')
+  for (const [name, agent, command, stopped] of [
+    ['a driving launch without the flag (what happened)', true, `& "${back(T)}" --hub "artist:beat"`, true],
+    ['the same through a variable', true, `$exe = "${back(T)}"\n& $exe --test --tray\n& $exe --hub`, true],
+    ['the same in Git Bash', true, `EXE="${T}"; "$EXE" --hub x`, true],
+    ['a found exe', true, 'exe=$(find src/Tester/bin -name Tester.exe | head -1); "$exe" --tray', true],
+    ['Start-Process', false, `Start-Process -FilePath "${back(T)}" -ArgumentList "--tray"`, true],
+    ['a start through WMI', false, `Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine="\`"${back(T)}\`" --tray"}`, true],
+    ['a script that starts it', false, `powershell -File ${home}/scratch/bad.ps1 -Exe "${T}"`, true],
+    ['a script handed the exe by position', false, `powershell -File ${home}/scratch/bad.ps1 "${T}" out.txt`, true],
+    ['a temp copy', false, `& "C:/Temp/try/Tester.exe" --selftest`, true],
+    ["the owner's copy, from an agent", true, `& "${apps}/Tester/Tester.exe" --exit`, true],
+    ['dotnet run', false, `cd "${apps}/Plain/src/Plain"; dotnet run`, true],
+    ['an app with no test mode', false, `& "${dev('Plain')}" --smoke`, true],
+    ['an app with only a smoke mode, without it', true, `& "${dev('Smoker')}"`, true],
+    ['the flag', true, `& "${back(T)}" --test --hub "artist:beat"`, false],
+    ['the flag through variables', true, `$a = '--test','--tray'\n$exe = "${back(T)}"\nStart-Process $exe -ArgumentList $a`, false],
+    ['a guarded script', true, `powershell -File ${home}/scratch/good.ps1 -Exe "${T}" --hub x`, false],
+    ['a smoke run', true, `Start-Process "${dev('Smoker')}" '--smoke' -Wait`, false],
+    ["the owner's copy, from the chat", false, `Start-Process "${apps}/Tester/Tester.exe" -ArgumentList '--tray'`, false],
+    ['the marker, from the chat', false, `& "${dev('Plain')}" # test-launch:ok`, false],
+    ['copying one', true, `Copy-Item "${T}" C:/Temp/x.exe`, false],
+    ['hashing one', false, `s="sha256:$(sha256sum ${apps}/Tester/Versions/Archive/Tester-1.0.1.exe | cut -d' ' -f1)"`, false],
+    ['listing processes', true, `Get-CimInstance Win32_Process -Filter "Name='Tester.exe'" | ? ExecutablePath -eq "${T}"`, false],
+    ['another program', true, 'Start-Process calc.exe', false],
+    ['writing a script', true, `cat > notes.txt <<'E'\n& "${T}" --hub\nE\necho done`, false],
+  ]) {
+    const got = await call({ tool: command.startsWith('cat') || /^(EXE|exe|s)=/.test(command) ? 'Bash' : 'PowerShell', command, ...(agent ? { agentId: 'plainAgent' } : {}) })
+    check(`test launches: ${stopped ? 'stops' : 'allows'} ${name}`, !!got.deny?.includes('outside its test mode') === stopped, got)
+  }
+  check('the marker does not work for an agent', (await call({ tool: 'PowerShell', agentId: 'plainAgent', command: `& "${dev('Plain')}" # test-launch:ok` })).deny?.includes('no test mode yet'))
 } catch (err) { failed++; console.log(`FAIL the self-check itself: ${err.stack}`) }
 finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) }
 console.log(`${passed} passed, ${failed} failed`)

@@ -76,6 +76,13 @@ try {
         if ($text -notmatch '<Nullable>\s*enable') { Add-Fix "$f has null checks off. Add <Nullable>enable</Nullable> and fix what it finds." }
     }
 
+    # An app that changes the owner's Windows needs a test mode, or a test copy does it for real (FileHub, 2026-12-22)
+    $source = @($files -match '\.(cs|js|ts|rs|py)$' | Where-Object { -not (Test-Like $_ ($notOurs + @($own.ignore))) })
+    $changes = @($source | Where-Object { [IO.File]::ReadAllText("$root/$_") -match 'CurrentVersion\\+Run\b|Schedule\.Service|schtasks|setLoginItemSettings|SetWindowsHookEx|RegisterHotKey' })
+    if ($changes -and -not ($source | Where-Object { [IO.File]::ReadAllText("$root/$_") -match '["'']--test["'']' })) {
+        $notes += "NOTE $($changes[0]) changes sign-in, hotkeys or hooks, but the app has no --test mode. Give it one that leaves those alone (pc-testing skill), also when it runs from a build folder."
+    }
+
     # The project's own rules
     foreach ($rule in $own.rules) {
         if (-not $rule.find -or -not $rule.in -or -not $rule.why) { throw 'a rule in .claude\checks.json needs "find", "in" and "why"' }

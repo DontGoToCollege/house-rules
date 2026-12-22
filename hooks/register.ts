@@ -1,6 +1,7 @@
 import type { Register, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 import { idFiles } from './id-files.ts'
 import { projectGate } from './project-check.ts'
+import { testLaunch } from './test-launch.ts'
 import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'
 
 // --- what a push may not carry -------------------------------------------
@@ -40,8 +41,7 @@ const INPUT_DENY = `house-rules blocked this: it would send real keyboard/mouse 
 const FG_RECENT_MS = 5000 // a test app's window often shows a few seconds after the command that started it
 const FG_STALE_MS = 120000
 let fgPid = 0
-let running = 0
-let lastEnd = 0
+let running = 0, lastEnd = 0
 let stolen: { exe: string; at: number } | undefined
 
 let home: string | undefined
@@ -491,7 +491,7 @@ const laneBrief = (head: string) => `
 You are one of several agents working on this project at the same time, each in its own copy.
 1. First run \`git rev-parse HEAD\` in your folder: it must print ${head}. If not, stop and report BLOCKED.
 2. Change files only in your own copy. Never touch CHANGELOG.md or the version number, and never push, publish, release or start agents: the main chat does those. If a shared list (a menu, a settings page) only needs a line added, leave it out and report the line.
-3. Test your own build on this desktop, in the background: off-screen, no focus, no real mouse or keyboard. Several lanes test at once and the owner's own copy of the app is running, so give yours its own instance name and data folder (for example FILEHUB_INSTANCE and FILEHUB_DATA) and stop only processes you started, by their process ID. If the app can't run a second copy, check with its self-test only and say so.
+3. Test your own build on this desktop, in the background: off-screen, no focus, no real mouse or keyboard. Several lanes test at once and the owner's own copy of the app is running, so give yours its own instance name and data folder (for example FILEHUB_INSTANCE and FILEHUB_DATA) start it only with its test flag (--test, else --smoke or --selftest) on every launch, and stop only processes you started, by their process ID. If the app can't run a second copy, check with its self-test only and say so.
 4. Build with no warnings and run the project's self-test. If the self-test fails on something you didn't touch, run it once more: other lanes slow the PC down and can trip its time limits.
 5. Close everything you started, commit in your copy (one clear message, what changed for the user), and leave nothing uncommitted.
 6. Report in under 200 words, starting with PASS, ISSUES or BLOCKED: what changed, the proof (build and self-test output lines, what you tried in the app), the full path of your copy, the commit, lines for shared files, what needs a real mouse or keyboard, and what you didn't check.`
@@ -749,7 +749,7 @@ export const register: Register = on => {
     if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return subNudge(await focusWarning($, await next(e)))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
-    const guarded = await repoGuard($, command)
+    const guarded = (await repoGuard($, command)) ?? (await testLaunch($, command, lane ?? await $.session.cwd(), `${home}/Music/Claude/Projects`, !!e.agentId))
     if (guarded) return { deny: guarded }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
