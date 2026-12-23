@@ -16,9 +16,9 @@ const STARTER = /(?:^|[\s=({"'])&\s*(?=["'(\w$./])|\b(?:Start-Process\b|saps\b|S
 // or the program is the statement's first word, after any NAME=value
 const FIRST = /^[\s({]*(?:(?:set\s+)?\w+=(?:"[^"]*"|'[^']*'|[^\s"'()]*)\s+)*(?:(?:timeout|time|env)\s+(?:\d\S*\s+)?)?(?=\/?"[^"\n]*\.exe\/?"|'[^'\n]*\.exe'|[^\s"'`=(]+\.exe(?:["'\s)]|$))/i
 const RUN = /(?:^|[({&|]|\btimeout\s+\S+)\s*(?:\w+=\S+\s+)*["']?[^\s"']*\bdotnet(?:\.exe)?["']?\s+run\b/i
-const HANDED = /^[\s"'(]*(?:-FilePath\s+)?["']?\$\{?\w/ // a program named by a variable nothing in the text sets
+const HANDED = /^[\s"'(]*(?:-FilePath\s+)?["']?\$\{?\w+\}?["']?(?=[\s),]|$)/ // a program named by a variable nothing in the text sets
 // a script that is run (by an interpreter, & or . or as the first word), not one that is read or edited
-const SCRIPT = /(?:^|[\n;({&|])[ \t]*(?:(?:timeout\s+\S+\s+)?["']?(?:[^\s"']*\/)?(?:powershell|pwsh|bash|sh|python3?|py|node|cmd)(?:\.exe)?["']?\s[^|;&\n]*?|[&.][ \t]+)?(?:["']([^"'\n]+\.(?:ps1|cmd|bat|sh|py|mjs|js))["']|([^\s"'`;|&()=]+\.(?:ps1|cmd|bat|sh|py|mjs|js))(?![\w.]))/gi
+const SCRIPT = /(?:^|[\n;({&|])[ \t]*(?:(?:timeout\s+\S+\s+)?["']?(?:[^\s"']*\/)?(?:powershell|pwsh|bash|sh|cmd)(?:\.exe)?["']?\s[^|;&\n]*?|[&.][ \t]+|[^;&\n]*?\s-File[\s'",]+|[^;&\n]*?-File[\s'",]+)?(?:["']([^"'\n]+\.(?:ps1|cmd|bat|sh))["']|([^\s"'`;|&()=]+\.(?:ps1|cmd|bat|sh))(?![\w.]))/gi
 const OWN_SCRIPTS = /(^|\/)(publish|join-lanes|check-project|get-swarmplan|new-project)\.ps1$|\/\.claude\/plugins\/|\/node_modules\//i
 const HEREDOC = /<<-?\s*(["']?)(\w+)\1([^\n]*)\n([\s\S]*?)\n\s*\2(?=\s|$)/g
 
@@ -31,7 +31,7 @@ const flagged = (text: string, modes: string[]) => modes.some(m => new RegExp(`(
 const withoutWritten = (s: string) => s.replace(HEREDOC, (all, _quote, _end, rest, body, at) => {
   const line = s.slice(s.lastIndexOf('\n', at) + 1, at) + rest
   const file = line.match(/>\s*["']?[^\s"']*?([\w.-]+)["']?\s*$/)?.[1]
-  return file && s.split(file).length === 2 ? '<<written' : all
+  return file && (!/\.(ps1|cmd|bat|sh)$/i.test(file) || s.split(file).length === 2) ? '<<written' : all
 })
 
 // A variable's value as a launch would see it: a path that was found or joined becomes that path.
@@ -68,9 +68,10 @@ export function launches(text: string, handed?: string): { exe: string; statemen
     if (handed && (from >= 0 ? HANDED.test(statement.slice(from)) : /^\s*"?\$\{?\w+\}?"?\s+["'$-]/.test(statement))) { found.push({ exe: handed, statement }); continue }
     if (from < 0) continue
     // one step back takes in the opening quote of a path with spaces
-    const exes = [...statement.slice(Math.max(0, from - 1)).matchAll(EXE)].map(m => (m[2] ?? m[3]).replace(/^\/(?=[a-zA-Z]:)/, '').trim())
-    const exe = exes.find(x => !SHELLS.test(x))
-    if (exe) found.push({ exe, statement })
+    const rest = statement.slice(Math.max(0, from - 1))
+    const m = [...rest.matchAll(EXE)].find(m => !SHELLS.test(m[2] ?? m[3]))
+    // a script named first is what runs, and gets the program as an argument: the script itself is read (testLaunch)
+    if (m && !/\.(ps1|cmd|bat|sh|py|mjs|js)\b/i.test(rest.slice(0, m.index))) found.push({ exe: (m[2] ?? m[3]).replace(/^\/(?=[a-zA-Z]:)/, '').trim(), statement })
   }
   return found
 }
@@ -96,16 +97,23 @@ export async function testLaunch($: EngineInterface, command: string, cwd: strin
   const starts = launches(command).map(l => ({ ...l, all: l.statement }))
   // its arguments are set in a statement of their own
   if (/ProcessStartInfo|FileName\s*=/i.test(command)) for (const s of starts) s.all = text
-  const handed = [...text.matchAll(EXE)].map(m => m[2] ?? m[3]).find(x => !SHELLS.test(x))
-  for (const m of text.matchAll(SCRIPT)) {
-    const path = full(m[1] ?? m[2])
-    if (OWN_SCRIPTS.test(path) || !(await $.fs.exists(path).catch(() => false))) continue
-    const stat = await $.fs.stat(path)
-    if (stat.kind !== 'file' || stat.size > 200_000) continue
-    // the script's own parameters, as this command gives them
-    const given = [...text.matchAll(/\s-(\w+)\s+("[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*)/g)].map(p => `\n$${p[1]} = ${p[2]}`).join('')
-    // arguments handed on ($args, "$@") are the ones on this command
-    for (const l of launches(await $.fs.read(path) + given, handed)) starts.push({ ...l, all: /[$@]/.test(l.statement) ? `${l.statement} ${command}` : l.statement })
+  // the scripts it runs, and the ones those run
+  const queue = [{ text, passed: command, at: '' }]
+  for (let n = 0; n < queue.length && n < 20; n++) {
+    const run = queue[n]
+    const handed = [...run.text.matchAll(EXE)].map(m => m[2] ?? m[3]).find(x => !SHELLS.test(x))
+    for (const m of run.text.matchAll(SCRIPT)) {
+      const path = full((m[1] ?? m[2]).replace(/^\$PSScriptRoot/i, run.at))
+      if (OWN_SCRIPTS.test(path) || queue.some(q => q.at && q.passed === path) || !(await $.fs.exists(path).catch(() => false))) continue
+      const stat = await $.fs.stat(path)
+      if (stat.kind !== 'file' || stat.size > 200_000) continue
+      // the script's own parameters, as the command that runs it gives them
+      const given = [...run.text.matchAll(/\s-(\w+)\s+("[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*)/g)].map(p => `\n$${p[1]} = ${p[2]}`).join('')
+      const body = await $.fs.read(path) + given
+      // arguments handed on ($args, "$@") are the ones on that command
+      for (const l of launches(body, handed)) starts.push({ ...l, all: /[$@]/.test(l.statement) ? `${l.statement} ${run.text}` : l.statement })
+      queue.push({ text: filledIn(slashes(withoutWritten(body))), passed: path, at: path.slice(0, path.lastIndexOf('/')) })
+    }
   }
 
   for (const { exe, all } of starts) {

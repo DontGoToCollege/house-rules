@@ -259,6 +259,8 @@ try {
   const dev = app => `${apps}/${app}/src/${app}/bin/Debug/net10.0-windows/${app}.exe`, back = p => p.replace(/\//g, '\\')
   put(`${home}/scratch/bad.ps1`, 'param($Exe, $Out)\n$p = Start-Process $Exe -ArgumentList "--tray" -PassThru\n')
   put(`${home}/scratch/good.ps1`, 'param($Exe)\n& $Exe --test @args\n')
+  put(`${home}/scratch/query.ps1`, 'param($Exe, $List)\nforeach ($q in Get-Content $List) { & "$PSScriptRoot\\good.ps1" -Exe $Exe --hub $q }\n')
+  put(`${home}/scratch/outer.ps1`, 'param($Exe)\n& "$PSScriptRoot\\bad.ps1" -Exe $Exe\n')
   const T = dev('Tester')
   for (const [name, agent, command, stopped] of [
     ['a driving launch without the flag (what happened)', true, `& "${back(T)}" --hub "artist:beat"`, true],
@@ -277,6 +279,11 @@ try {
     ['the flag', true, `& "${back(T)}" --test --hub "artist:beat"`, false],
     ['the flag through variables', true, `$a = '--test','--tray'\n$exe = "${back(T)}"\nStart-Process $exe -ArgumentList $a`, false],
     ['a guarded script', true, `powershell -File ${home}/scratch/good.ps1 -Exe "${T}" --hub x`, false],
+    ['a guarded script run by another', true, `powershell -File ${home}/scratch/query.ps1 -Exe "${T}" -List q.txt`, false],
+    ['a guarded script behind &', true, `& "${home}/scratch/good.ps1" -Exe "${T}" --hub x`, false],
+    ['a script run by another', true, `& "${home}/scratch/outer.ps1" -Exe "${T}"`, true],
+    ['a script behind Start-Process', true, `Start-Process powershell -ArgumentList '-File ${home}/scratch/bad.ps1 -Exe ${T}'`, true],
+    ['writing Python that mentions one', true, `cat > x.py <<'E'\n& "${T}" --hub\nE\npython x.py`, false],
     ['a smoke run', true, `Start-Process "${dev('Smoker')}" '--smoke' -Wait`, false],
     ["the owner's copy, from the chat", false, `Start-Process "${apps}/Tester/Tester.exe" -ArgumentList '--tray'`, false],
     ['the marker, from the chat', false, `& "${dev('Plain')}" # test-launch:ok`, false],
