@@ -69,14 +69,17 @@ try {
   const minutes = async n => { said.length = 0; for (let i = 0; i < n * 2; i++) { clock += 30_000; tick?.(); await new Promise(r => setTimeout(r, 5)) } return said.length }
   const out = `${home}/job.output`; put(out, 'one\n')
   await call({ tool: 'PowerShell', command: 'build', description: 'Builds it', run_in_background: true }, async () => ({ result: `Output is being written to: ${out.replace(/\//g, '\\')}. You will be notified` }))
-  check('a job gets its three minutes', (await minutes(2)) === 0)
-  check('a quiet job is asked about once', (await minutes(3)) === 1 && said[0].includes('Builds it') && said[0].includes('job.output'), said)
-  put(out, 'one\ntwo\n'); check('one that says something is left alone', (await minutes(2)) === 0)
-  check('and asked about when quiet again', (await minutes(3)) === 1)
-  put(out, 'one\ntwo\n\n[exited with code 0]\n'); check('a finished job is forgotten', (await minutes(20)) === 0 && !tick)
+  const quick = async () => JSON.stringify(await call({ tool: 'Bash', command: 'dir' }, async () => ({ result: 'ok' })))
+  check('a job gets its three minutes', (await minutes(2)) === 0 && !(await quick()).includes('nothing new'))
+  check('a quiet job sends no message', (await minutes(2)) === 0, said)
+  const noted = await quick(); check('it rides along on the next command', noted.includes('nothing new') && noted.includes('Builds it') && noted.includes('job.output'), noted)
+  check('once', !(await quick()).includes('nothing new'))
+  put(out, 'one\ntwo\n'); check('one that says something is left alone', (await minutes(2)) === 0 && !(await quick()).includes('nothing new'))
+  check('one message when nothing carried the note', (await minutes(17)) === 1 && said[0].includes('Builds it'), said)
+  put(out, 'one\ntwo\n\n[exited with code 0]\n'); check('a finished job is forgotten', (await minutes(20)) === 0 && !tick && !(await quick()).includes('nothing new'))
   let done; const slow = call({ tool: 'Bash', command: 'sleep 400' }, () => new Promise(r => { done = () => r({ result: 'ok' }) }))
-  await new Promise(r => setTimeout(r, 300)); check('a long command in the foreground too', (await minutes(4)) === 1 && said[0].includes('foreground'), said)
-  done(); await slow; check('until it ends', (await minutes(20)) === 0 && !tick)
+  await new Promise(r => setTimeout(r, 300)); check('a long command in the foreground says nothing', (await minutes(9)) === 0, said)
+  done(); await slow
 
   // --- how many agents (this project has no past agents, so the typical figures) ---
   const plan = (lanes, room = 8) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', '0', '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
