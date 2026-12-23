@@ -2,7 +2,7 @@ import type { Register, EngineInterface, ToolCallInput, ToolCallResult } from 'c
 import { idFiles } from './id-files.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
-import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'
+import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -767,7 +767,7 @@ export const register: Register = on => {
     if (denied.length) return { deny: denied.join('\n\n') }
     running++
     let ran: ToolCallResult
-    try { ran = await next(e) } finally { running--; lastEnd = Date.now() }
+    try { ran = await watched($, e, () => next(e)) } finally { running--; lastEnd = Date.now() }
     if (gate && 'context' in gate) ran = { ...ran, context: [...(ran.context ?? []), gate.context] }
     if (ran.deny === undefined && !(ran as { isError?: boolean }).isError) await review.done?.() // a release that failed or was stopped keeps its proof for the next try
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})

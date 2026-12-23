@@ -17,7 +17,8 @@ const git = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'u
 const put = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
 
 // --- the faked engine ---
-const agents = []
+const agents = [], said = []
+let clock = 0, tick
 let room = { lanes: 2, limit: 'memory', ok: true, commitFreeGB: 20, ramFreeGB: 10, diskFreeGB: 50 }
 const $ = {
   process: {
@@ -38,7 +39,8 @@ const $ = {
     list: async p => readdirSync(p).map(name => { const s = statSync(join(p, name)); return { name, kind: s.isDirectory() ? 'dir' : 'file', mtimeMs: s.mtimeMs } }),
   },
   session: { cwd: async () => top, id: async () => 'chat1', info: async () => ({ transcriptPath: `${home}/none` }) },
-  agent: { list: async () => agents }, ui: { status() {} }, prompt: { submit: async () => {} },
+  agent: { list: async () => agents }, ui: { status() {} }, prompt: { submit: async p => { said.push(p.text) } },
+  clock: { now: async () => clock, every: (_, fn) => { tick = fn; return { cancel() { tick = undefined } } } },
 }
 const hooks = {}
 register((name, fn) => { hooks[name] = fn; return { catch() {} } })
@@ -62,6 +64,19 @@ try {
   check('the word swarm does too', (await say('swarm these please')).includes('Get-SwarmPlan.ps1'))
   check('waiting on another chat is noticed', (await say('wait for the other chat to release')).includes('Waiting on another chat'))
   check('a session report is not the owner', !(await say('<side-sessions-event>wait for the other chat</side-sessions-event>')).includes('Waiting on another chat'))
+
+  // --- a command that goes quiet ---
+  const minutes = async n => { said.length = 0; for (let i = 0; i < n * 2; i++) { clock += 30_000; tick?.(); await new Promise(r => setTimeout(r, 5)) } return said.length }
+  const out = `${home}/job.output`; put(out, 'one\n')
+  await call({ tool: 'PowerShell', command: 'build', description: 'Builds it', run_in_background: true }, async () => ({ result: `Output is being written to: ${out.replace(/\//g, '\\')}. You will be notified` }))
+  check('a job gets its three minutes', (await minutes(2)) === 0)
+  check('a quiet job is asked about once', (await minutes(3)) === 1 && said[0].includes('Builds it') && said[0].includes('job.output'), said)
+  put(out, 'one\ntwo\n'); check('one that says something is left alone', (await minutes(2)) === 0)
+  check('and asked about when quiet again', (await minutes(3)) === 1)
+  put(out, 'one\ntwo\n\n[exited with code 0]\n'); check('a finished job is forgotten', (await minutes(20)) === 0 && !tick)
+  let done; const slow = call({ tool: 'Bash', command: 'sleep 400' }, () => new Promise(r => { done = () => r({ result: 'ok' }) }))
+  await new Promise(r => setTimeout(r, 300)); check('a long command in the foreground too', (await minutes(4)) === 1 && said[0].includes('foreground'), said)
+  done(); await slow; check('until it ends', (await minutes(20)) === 0 && !tick)
 
   // --- how many agents (this project has no past agents, so the typical figures) ---
   const plan = (lanes, room = 8) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', '0', '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
