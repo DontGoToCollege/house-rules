@@ -19,6 +19,15 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - **Swarms (several lanes at once):** here on the owner's desktop, each lane testing its own build at the same time in background test mode, because the test PC would make them queue. This is the owner's choice (2026-12-22). It needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`; see its `docs\notes\testing.md`). An app that can't gets its self-test only, and one launch of the combined build.
 - A real mouse and keyboard can't be shared, so those checks are never done per lane: collect them and do them once, on the combined build.
 
+## How much to test
+
+**The checks match the risk (owner's rule, 2026-12-23).** Look at what changed since the last release, not at what was tested last time:
+- **Changed code that moves, replaces or deletes the owner's files:** the full set for that code: killed and cancelled at every stage, power cuts, a full drive, files in use.
+- **Code that only writes new files:** cancel and a full drive (no half file left, nothing replaced). No power cuts.
+- **Anything else:** its own checks and one look at the running app.
+- Safety tests of code that hasn't changed aren't repeated, however important the code is.
+- Put many hands-on checks in one script: each separate look at the test PC costs a minute or more.
+
 ## The test PC
 
 A Windows 11 PC inside this one, driven from outside through its virtual mouse, keyboard and screen: nothing reaches the owner's input, focus or clipboard. It needs an administrator shell (Claude's already is one on the owner's PC).
