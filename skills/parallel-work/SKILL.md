@@ -23,9 +23,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Get-S
 One entry per request, `+` between requests that have to share an agent. It tries every number of agents this PC has room for, lets requests share an agent where that's the better trade of time for tokens, and says which share. Swap requests of the same size so the ones in the same area of the code are together. Say its answer in one line and go:
 - `SWARM`: start, no need to ask.
 - `ONE AT A TIME`: do them the usual way ("Subagents: aimed, not for everything").
-- `ASK`: question box, with its reason.
 
-If the owner asked for a swarm by name, swarm whatever it says about time and tokens, unless the PC has no room; for a usage limit, ask first.
+If the owner asked for a swarm by name, swarm whatever it says about time and tokens, unless the PC has no room.
+
+**Usage never holds work back (owner's rule, 2026-12-23: "id rather go to 100% usage and wait for a reset then you start your work from where you left off").** On `USAGE: RISK`, say it in the same line as the plan ("may reach the limit part-way; carries on at 20:40"), then start at once: no question, no waiting for the reset, no smaller plan. Together with the agents, start one `run_in_background` sleep that ends a minute after the reset (`resetsAt` in the usage tool), so the chat wakes by itself. When it fires, look at each agent: finished, still working, or stopped by the limit. Continue a stopped one from where it was with SendMessage, and pick up the chat's own work where it was left. Have agents commit each finished part, so a stop costs little.
 
 ## 3. Start the lanes
 - The chat has to be in the project's folder, with its own work committed (copies start from the last commit on this PC, pushed or not). If another chat has uncommitted work here, don't commit it: wait for that chat, or go one at a time.

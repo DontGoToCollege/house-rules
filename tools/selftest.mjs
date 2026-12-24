@@ -82,7 +82,7 @@ try {
   done(); await slow
 
   // --- how many agents (this project has no past agents, so the typical figures) ---
-  const plan = (lanes, room = 8) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', '0', '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
+  const plan = (lanes, room = 8, used = 0) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', String(used), '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
   for (const [name, lanes, want, room] of [
     ['eight small fixes share four agents', 'S,S,S,S,S,S,S,S', /^SWARM : 4 agents/],
     ['three small fixes are not worth it', 'S,S,S', /^ONE AT A TIME/],
@@ -91,6 +91,8 @@ try {
     ['no room, no swarm', 'L,L,L,L', /^ONE AT A TIME/, 1],
     ['eight normal fixes get an agent each', 'M,M,M,M,M,M,M,M', /8 agents: .*best/],
   ]) { const got = plan(lanes, room); check(name, want.test(got), got) }
+  { const got = plan('L,L,L', 8, 95); check('little usage left is a warning, never a stop', /^SWARM/.test(got) && got.includes('USAGE: RISK'), got) }
+  check('plenty of usage left', plan('M,M,M').includes('USAGE: fits'))
 
   // --- starting lanes: room for two, three asked for in one message ---
   const copies = ['one', 'two', 'three'].map(n => `${top}/.claude/worktrees/${n}`)
