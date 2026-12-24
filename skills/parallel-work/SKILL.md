@@ -10,7 +10,7 @@ Each lane is a subagent in its own copy of the project. The owner's rule: a slow
 ## 1. Plan
 1. List the requests, each with what "done" looks like. Requests for different projects don't share a swarm: use one session per project, each with its own release.
 2. Group them into lanes by the code they touch. Different files, or different parts of one file: separate lanes. The same function or behaviour, or one needing the other's result: one lane.
-3. Shared lists (changelog, version, a menu, a settings page) stay with the main chat: lanes report the line to add.
+3. Shared lists (changelog, version, a menu, a settings page) belong to no lane: lanes report the line to add, and the builder that finishes (below) adds them.
 4. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
 
 ## 2. Ask the calculator
@@ -36,24 +36,24 @@ If the owner asked for a swarm by name, swarm whatever it says about time and to
 - Lanes test at the same time on this desktop, not on the test PC: there's only one of that.
 
 ## 4. Join
-**Start joining as soon as the last agent has reported (owner's rule, 2026-12-23).** Nothing goes before it: a question about leftovers, cleaning up or anything else that can wait comes at the end, all together, in one question box. After a handoff the new chat joins them: the old one saves each agent's report to `.claude\handoffs\reports\<agent folder>.md`, and the new one starts when the last is there. It can't message those agents, so it resolves a `CONFLICT` or `BROKEN` in the copy itself.
+**Start joining as soon as the last agent has reported (owner's rule, 2026-12-23).** Nothing goes before it: a question about leftovers, cleaning up or anything else that can wait comes at the end, all together, in one question box. A handoff waits for running agents: this chat finishes their work first, release included, then hands off. The chat plans, queues, reports and answers; a builder subagent does the joining.
 
-A missing report, or one without proof, isn't a pass. Then join, the one others build on first:
+A missing report, or one without proof, isn't a pass. Then the builder joins, the one others build on first:
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Join-Lanes.ps1" -Repo "<project folder>" -Lanes "<copy>,<copy>" -Build "<build command>" -Check "<self-test command>"
 ```
 
 Run it with `run_in_background` when the builds and self-tests together may pass two minutes. It puts lanes in one at a time in a joining copy, builds and self-tests after each, takes a lane that conflicts or breaks something back out, and moves the project folder forward only at the end. `STOPPED` means the folder changed meanwhile and nothing went in: run it again. Give a program with a window its self-test as `(Start-Process <exe> -ArgumentList ... -Wait -PassThru).ExitCode -eq 0 -or $(exit 1)`, since PowerShell doesn't wait for one otherwise.
-- `CONFLICT` or `BROKEN`: send it to the agent that wrote it (SendMessage): run `git merge main` in its copy, fix it keeping both sides' behaviour, test, commit. Then join that lane again.
+- `CONFLICT` or `BROKEN`: the chat sends it to the agent that wrote it (SendMessage): run `git merge main` in its copy, fix it keeping both sides' behaviour, test, commit. Then join that lane again.
 - After a second failure, `-Hold "<copy>" -Why "<reason>"`: the rest ship, that piece goes in the next release, and the owner is told.
 
 ## 5. Finish once
-1. Add the shared lines (settings, menus, changelog), and regenerate `docs/MAP.md` where there is one.
-2. **Check everything at the same time, never one after another (owner's rule, 2026-12-23).** Make one clean build of the joined version, then start together:
+1. A builder subagent adds the shared lines (settings, menus, changelog), and regenerates `docs/MAP.md` where there is one.
+2. **Check everything at the same time, never one after another (owner's rule, 2026-12-23).** The builder makes one clean build of the joined version, then start together:
    - one subagent whose description begins "Joint review", over everything since the last release tag, reporting only: bugs where the pieces meet first, then bugs in each piece;
    - the self-tests and in-app checks, side by side in background test mode;
    - the hands-on checks on the test PC, collected from the reports and done once: there's only one mouse. `pc-testing` says how much to test. Safety tests that need the test PC too come after them, while the review's fixes are made.
-3. Fix what they find in the main chat, all in one go. Then a clean build and a smoke launch, and repeat only the checks those fixes touch.
-4. One release, every piece in its changelog entry. house-rules lets it through once every lane is joined or held and the review ran after the last of them; there's nothing to add to the command.
+3. A builder subagent fixes what they find, all in one go. Then a clean build and a smoke launch, and repeat only the checks those fixes touch.
+4. One release, every piece in its changelog entry. A second subagent (not the builder) releases features and anything that moves, replaces or deletes files, holding back anything with a failed or unrun safety check; small fixes that don't touch the owner's files the builder releases itself. The chat restarts the app as soon as the release reports. house-rules lets it through once every lane is joined or held and the review ran after the last of them; there's nothing to add to the command.
 5. `Join-Lanes.ps1 -Repo "<project folder>" -CleanUp` removes the copies that went in.
