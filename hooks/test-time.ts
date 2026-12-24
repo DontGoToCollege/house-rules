@@ -6,7 +6,7 @@ import type { EngineInterface, ToolCallResult } from 'claude-code'
 // the full safety set for code that moves or deletes files may take longer.
 // shortcut: a test sent to the background returns at once, so it isn't counted; read its output's times if agents start doing that.
 const LIMIT = 10
-const TESTS = /--(?:test|selftest|smoke)\b|[\\/]tests[\\/][\w-]+\.(?:ps1|py|sh)\b|\b(?:Enter|Invoke)-TestPC\b|WindowsSandbox|\.wsb\b/i
+export const TESTS = /--(?:test|selftest|smoke)\b|[\\/]tests[\\/][\w-]+\.(?:ps1|py|sh)\b|\b(?:Enter|Invoke)-TestPC\b|sandbox|\.wsb\b|\bscratchpad[\\/][^\s"']*\.ps1\b|\b[A-Z]+_INSTANCE\b|\bPrintWindow\b/i // agents keep their own test scripts in the scratchpad
 const spent = new Map<string, { min: number; next: number }>()
 
 export async function testTime($: EngineInterface, e: object, run: () => Promise<ToolCallResult>): Promise<ToolCallResult> {

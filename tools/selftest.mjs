@@ -95,6 +95,7 @@ try {
   check('past ten it is told', (await tested(2, test)).includes('taken 11 minutes'))
   check('not on every command after that', !(await tested(1, test)).includes(over))
   check('again five minutes on', (await tested(5, test)).includes('taken 17 minutes'))
+  check('a test script of its own counts too', (await tested(11, { agentId: 'other', command: 'powershell -File C:/x/scratchpad/try.ps1' })).includes(over))
   check('the chat itself is not counted', !(await tested(30, { command: test.command })).includes(over))
 
   // --- how many agents (this project has no past agents, so the typical figures) ---
