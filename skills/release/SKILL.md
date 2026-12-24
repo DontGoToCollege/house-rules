@@ -16,6 +16,7 @@ description: Read before building, versioning, archiving or releasing any of the
 ## The release check
 house-rules runs `Check-Project.ps1` (next to this file) before every release and stops it on a FIX line. Run it by hand (`-Project <folder>`) before working on a project you haven't touched for a while, and fix the cheap ones in a commit of their own first.
 - It checks: compiler warnings stop the build, null checks on, no source file over 800 lines or `CLAUDE.md` over 10 KB that is still growing, no notes naming a deleted file, no template text left, README and LICENSE there.
+- It warns (NOTE, never a stop) about a C# class over 2,000 lines across its partial files and a `docs\notes` file over 12 KB. A release that passes shows these. Fix one before adding to that area, in a commit of its own with no behaviour change.
 - **A project's own rules** go in its `.claude\checks.json` (format at the top of the script): "only X may call Y", "never use Z in this folder". When a written rule gets broken and a pattern can catch it, add it there, see it fail on the broken code, then cut the written rule to a line. `ignore` is for code that isn't ours (a fork's original source), never for getting past a rule.
 - Put context in file names and folders where a rule can use it: `Report.Export.cs`, or a folder that may not use another one.
 

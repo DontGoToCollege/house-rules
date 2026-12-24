@@ -87,6 +87,16 @@ try {
   await new Promise(r => setTimeout(r, 300)); check('a long command in the foreground says nothing', (await minutes(9)) === 0, said)
   done(); await slow
 
+  // --- a builder that tests too long ---
+  const tested = async (n, e) => JSON.stringify(await call({ tool: 'PowerShell', ...e }, async () => { clock += n * 60_000; return { result: 'ok' } }))
+  const test = { agentId: 'plainAgent', command: 'powershell -File x/tools/tests/redo-app.ps1' }, over = "the owner's limit for a builder"
+  check('nine minutes of tests are fine', !(await tested(9, test)).includes(over))
+  check('building does not count', !(await tested(9, { ...test, command: 'dotnet build' })).includes(over))
+  check('past ten it is told', (await tested(2, test)).includes('taken 11 minutes'))
+  check('not on every command after that', !(await tested(1, test)).includes(over))
+  check('again five minutes on', (await tested(5, test)).includes('taken 17 minutes'))
+  check('the chat itself is not counted', !(await tested(30, { command: test.command })).includes(over))
+
   // --- how many agents (this project has no past agents, so the typical figures) ---
   const plan = (lanes, room = 8, used = 0) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Get-SwarmPlan.ps1`, '-Project', top, '-Lanes', lanes, '-Room', String(room), '-FiveHourUsed', String(used), '-WeeklyUsed', '0'], { encoding: 'utf8' }).stdout
   for (const [name, lanes, want, room] of [
@@ -278,12 +288,19 @@ try {
   const lines = n => 'x\n'.repeat(n)
   put(`${rules}/README.md`, 'See `old.cs`, `elsewhere.cs` and `<name>.cs`.\n'); put(`${rules}/LICENSE`, 'x\n'); put(`${rules}/old.cs`, 'x\n')
   put(`${rules}/src/Big.cs`, lines(900)); put(`${rules}/src/App.csproj`, '<Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+  const part = (name, space, cls) => put(`${rules}/src/${name}.cs`, `namespace ${space};\npublic sealed partial class ${cls} : Base\n${lines(700)}`)
+  for (const n of [1, 2, 3]) { part(`Wide.${n}`, 'App', 'Wide'); part(`SelfTest.${n}`, 'App', 'SelfTest') }
+  part('Wide.Other', 'App.Other', 'Wide'); put(`${rules}/docs/notes/area.md`, 'x'.repeat(13000)); put(`${rules}/docs/notes/small.md`, 'x')
   git(rules, 'init', '-q', '-b', 'main')
   for (const [k, v] of [['user.name', 't'], ['user.email', 't@example.com'], ['core.autocrlf', 'false']]) git(rules, 'config', k, v)
   git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'start'); git(rules, 'tag', 'v1.0.0')
   const publish = (extra = '') => call({ tool: 'PowerShell', command: `& "${rules}/publish.ps1"${extra}` })
   const fine = await publish()
   check('a big file that did not grow may ship', !fine.deny, fine)
+  const told = (fine.context ?? []).join('\n')
+  check('a passing release warns of a class spread too wide', told.includes('class Wide is 2106 lines over 3 files'), fine)
+  check('and of a long area note', told.includes('docs/notes/area.md is 13000 bytes'), fine)
+  check('and of nothing else', told.split('\nNOTE ').length === 4, fine) // those two and Big.cs
   // everything wrong at once (each check takes over a second): every line named, and nothing else
   put(`${rules}/src/Big.cs`, lines(901)); put(`${rules}/src/New.cs`, lines(801)); put(`${rules}/CLAUDE.md`, 'x'.repeat(11000))
   put(`${rules}/src/App.csproj`, '<Project />'); put(`${rules}/src/A.cs`, 'fine\nBad.Call()\n'); rmSync(`${rules}/LICENSE`)

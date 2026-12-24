@@ -1,7 +1,7 @@
 {
   "name": "house-rules",
-  "version": "0.14.1",
-  "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, a guard on hands-off repos and on who can see a repo, a focus-theft warning, a block on test copies of an app started outside its test mode, a project status line, a nudge that makes a chat told to wait for another chat wait by itself, a release check for the rules a script can check, a starter template for new projects, a release gate that bundles and cross-checks two chats' work in one folder, swarms of subagents sized to what the PC has left and joined and reviewed before one release, a nudge that sends only the right pieces to subagents, and chat and handoff sync between the owner's computers.",
+  "version": "0.15.0",
+  "description": "The owner's recipes as on-demand skills, a pre-push privacy check, a block on fake keyboard/mouse input, a guard on hands-off repos and on who can see a repo, a focus-theft warning, a note to a subagent that tests longer than the owner's limit, a block on test copies of an app started outside its test mode, a project status line, a nudge that makes a chat told to wait for another chat wait by itself, a release check for the rules a script can check, a starter template for new projects, a release gate that bundles and cross-checks two chats' work in one folder, swarms of subagents sized to what the PC has left and joined and reviewed before one release, a nudge that sends only the right pieces to subagents, and chat and handoff sync between the owner's computers.",
   "author": {
     "name": "DontGoToCollege"
   },

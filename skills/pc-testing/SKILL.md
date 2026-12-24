@@ -15,11 +15,26 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 
 ## Where to test
 
-- **Ordinary work:** on the Hyper-V test PC (next section), real mouse and keyboard included, so the owner is never asked to step away. On a computer that has no `G:\TestPC`, or when something needs this PC (real drives, phones, several monitors, its speed), here in background test mode.
-- **Swarms (several lanes at once):** here on the owner's desktop, each lane testing its own build at the same time in background test mode, because the test PC would make them queue. This is the owner's choice (2026-12-22). It needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`; see its `docs\notes\testing.md`). An app that can't gets its self-test only, and one launch of the combined build.
-- A real mouse and keyboard can't be shared, so those checks are never done per lane: collect them and do them once, on the combined build.
+**The lightest place that can catch the bug (owner's rule, 2026-12-24).** It replaces "ordinary work on the test PC": that made each check slower, with one machine to queue for.
+
+| What changed | Where | When |
+|---|---|---|
+| Plain logic (parsing, sizes, sorting, paths) | the app's built-in `--selftest` | after the change |
+| Windows, menus, copying and other file work | here, in background test mode, with throwaway files; swarm lanes too | on your own piece |
+| Real mouse and keyboard, the real Recycle Bin, sign-in, PATH, power cuts | the test PC | once, on the finished build, all in one go |
+
+- **No `G:\TestPC` on this computer** (the laptop has none): real mouse and keyboard checks go to the question box (step away, or test it themselves). Power cuts can't be done there: report them as never run, and hold a change that needs them for the PC that has the test PC.
+- **Windows Sandbox is the last resort**, never a habit: only for something that can't safely run here, on a computer without the test PC. It starts a new Windows each time, so start it once and give it every check.
+- Background testing needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`). One that can't gets its self-test, and one launch of the combined build.
 
 ## How much to test
+
+**A builder tests about 10 minutes in all (owner's rule, 2026-12-24)**, then reports: failed first, then never ran, then passed. house-rules adds up an agent's test commands and says when it's past that. Longer only for code that changed and that moves, replaces or deletes files.
+- Pick the checks before starting: the few that would catch a bug in this change. Run each once; only a failed one again, after its fix.
+- **Once per stage:** a builder checks its own piece. The full check runs once, on the combined build.
+- **Wait for the thing itself** (a log line, a file, a window), never a fixed time: pauses are slow on a quiet PC and fail on a busy one.
+- **At most two app tests at a time on the PC.** Eleven at once all timed out.
+- **Use the project's shared helpers; never write your own start, send, wait and stop.** A project without them that needs a second test script gets one library first: copy FileHub's `tools\tests\lib.ps1` and change the app-specific parts (it does all of the above, and the two-at-a-time turns are shared between projects).
 
 **The checks match the risk (owner's rule, 2026-12-23).** Look at what changed since the last release, not at what was tested last time:
 - **Changed code that moves, replaces or deletes the owner's files:** the full set for that code: killed and cancelled at every stage, power cuts, a full drive, files in use.
@@ -27,7 +42,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - **Anything else:** its own checks and one look at the running app.
 - **In a swarm, the full set runs once, on the build with the joint review's fixes in** (owner's change, 2026-12-24; `parallel-work`, 5). While building, a lane may try kill and cancel on its own piece.
 - Safety tests of code that hasn't changed aren't repeated, however important the code is.
-- Put many hands-on checks in one script: each separate look at the test PC costs a minute or more.
+- Put many hands-on checks in one script: each separate look at the test PC costs a minute or more, borrowing and returning it another half.
 
 ## The test PC
 
@@ -35,7 +50,7 @@ A Windows 11 PC inside this one, driven from outside through its virtual mouse, 
 
 ```powershell
 Import-Module G:\TestPC\TestPC.psm1
-Enter-TestPC 'FileHub 0.3.240'            # borrow it: clean desktop in about 10 seconds; refuses if another chat has it
+Enter-TestPC 'FileHub 0.3.240'            # borrow it: clean desktop in about 20 seconds; refuses if another chat has it
 $app = Copy-ToTestPC C:\path\App.exe       # lands in C:\Test; zip a folder first, Expand-Archive it inside
 Start-TestApp $app '--some-argument'       # opens on its visible desktop; -Admin for administrator, no prompt
 Invoke-TestClick 500 400                   # -Button 2 for right, -Double; Invoke-TestDrag x1 y1 x2 y2; Move-TestMouse to hover
@@ -51,11 +66,13 @@ Exit-TestPC                                # always, also after a failure: wipes
 - It has no .NET or other extras installed, on purpose: an app that won't start there won't start on a stranger's PC either.
 - **FileHub's index:** its second drive, "Lookalike", has the folders, file names and dates of the owner's data drives with every file empty. Good for indexing, search, sorting by name or date, and change tracking; not for sizes, previews or real drive speed. The names are private: never put them in a commit, release or screenshot that leaves this PC.
 - The Windows trial ends 2027-03-22. To rebuild it, or to build one on another computer, follow `test-pc\README.md` in `claude-rules`.
-## Background test mode (try this first when testing here)
+
+## Background test mode
 
 Drive the app with no real input and no focus, and ask the owner to step away only for what truly needs a physical mouse or keyboard (drag-select, the physical Win key, hover tooltips).
 
 - **house-rules stops a test copy started without its app's test flag** (`--test`, else `--smoke` or `--selftest`), for every project, in the chat and in agents: a copy without it once removed the owner's sign-in task and changed PATH. Write the flag out in every launch, also the ones that only send a command to a running copy. In test mode an app never touches sign-in, PATH, the registry, hotkeys, hooks or the tray, and it's in test mode by itself when it runs from a build folder or an agent's copy.
+- **Best: a hidden desktop of its own** (FileHub's `lib.ps1` does it with `CreateDesktop`): nothing the test copy does can take the owner's focus. UI Automation can't see it, so read the app's log, state or own snapshots.
 - Give each app a `--test` launch mode: every window opens off-screen, never Topmost, with `WS_EX_NOACTIVATE` set before its first Show; popups that normally close when they lose focus stay open; Activate and Focus calls are skipped.
 - Add an in-app command to fill a text box (a second launch such as `App.exe --set-text BoxName "text"`) instead of typing or SetValue.
 - Check the foreground window (`GetForegroundWindow`) is unchanged after every step; if it changed, stop and fix the app's test mode first.

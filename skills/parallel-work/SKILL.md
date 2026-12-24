@@ -34,7 +34,7 @@ If the owner asked for a swarm by name, swarm whatever it says about time and to
 - Start the calculator's agents in one message, `isolation: "worktree"`. Start the next when one reports back.
 - An agent with several requests does them one after another and commits each by itself, so its report covers each one.
 - The brief: what to build or fix, what done looks like, where to look first, which code is this lane's and what the other lanes are working on, plus the project's build and self-test commands. house-rules adds the lane rules (own copy, background testing on this desktop, commit, report as PASS, ISSUES or BLOCKED), so don't repeat them.
-- Lanes test at the same time on this desktop, not on the test PC: there's only one of that.
+- Lanes test on this desktop, never on the test PC: each its own piece only, about 10 minutes in all (house-rules tells an agent that goes past it), at most two app tests at a time on the PC.
 
 ## 4. Join
 **Start joining as soon as the last agent has reported (owner's rule, 2026-12-23).** Nothing goes before it: a question about leftovers, cleaning up or anything else that can wait comes at the end, all together, in one question box. A handoff waits for running agents: this chat finishes their work first, release included, then hands off. The chat plans, queues, reports and answers; a builder subagent does the joining.
@@ -59,7 +59,7 @@ Run it with `run_in_background` when the builds and self-tests together may pass
 1. A builder subagent adds the shared lines (settings, menus, changelog), and regenerates `docs/MAP.md` where there is one.
 2. **Review first, then the safety tests once (owner's change, 2026-12-24, replacing "check everything at the same time" of 2026-12-23 for these two groups).** The builder makes one clean build of the joined version, then start together:
    - one subagent whose description begins "Joint review", over everything since the last release tag, reporting only: bugs where the pieces meet first, then bugs in each piece;
-   - the self-tests and the in-app checks, side by side in background test mode.
+   - the in-app checks that cross pieces, in background test mode, two at a time. Not the self-test: the last join just ran it, and publishing runs it on the final build.
    The safety set (kill at every stage, power cuts, a full drive, files in use) and the hands-on checks on the test PC wait for the review. Meanwhile, write their scripts and try them on one case. A lane may try kill and cancel on its own piece while building it; the full set is only run here.
 3. A builder subagent fixes what the review and checks find, all in one go. Then a clean build and a smoke launch, and repeat only the checks those fixes touch. Then, once, on that build: the safety set and the hands-on checks on the test PC, collected from the reports (there's only one mouse; `pc-testing` says how much to test). What they find is fixed the same way.
 4. One release, every piece in its changelog entry. A second subagent (not the builder) releases features and anything that moves, replaces or deletes files, holding back anything with a failed or unrun safety check; small fixes that don't touch the owner's files the builder releases itself. The chat restarts the app as soon as the release reports. house-rules lets it through once every lane is joined or held and the review ran after the last of them; there's nothing to add to the command.

@@ -4,6 +4,7 @@
     Check-Project.ps1 [-Project <folder>]      exit code 0 = fine, 1 = something to fix, 2 = the check itself couldn't run
 
 FIX lines stop a release, NOTE lines don't. A file or CLAUDE.md that was already too big at the last release may stay, but not grow.
+A C# class spread over many files, or an area note (docs\notes), that gets too big is only ever a NOTE.
 A project's own rules go in its .claude\checks.json (all paths with /, * matches anything):
 
     { "ignore": ["source/*"],                                    code that isn't ours: not measured
@@ -12,12 +13,13 @@ A project's own rules go in its .claude\checks.json (all paths with /, * matches
                    "why": "Subscribe through IndexingStatus.cs, so every screen shows the same passes." } ] } #>
 param([string]$Project = (Get-Location).Path)
 $ErrorActionPreference = 'Stop'
-$maxLines = 800; $maxNotes = 10KB
+$maxLines = 800; $maxNotes = 10KB; $maxClass = 2000; $maxArea = 12KB
 $code = '\.(cs|ts|tsx|js|mjs|jsx|ps1|py|cpp|h|ahk)$'
 $notOurs = '*node_modules/*', '*vendor/*', '*/detours/*', '*.min.js', '*.d.ts', '*.g.cs', '*.Designer.cs'
 
 function Read-Git { $out = & git -c core.quotePath=false -C $root @args; if ($LASTEXITCODE) { throw "git $args failed" }; $out }
 function Test-Like([string]$path, $patterns) { foreach ($p in $patterns) { if ($path -like $p) { return $true } }; $false }
+function Get-Bytes([string]$file) { [Text.Encoding]::UTF8.GetByteCount([IO.File]::ReadAllText("$root/$file").Replace("`r", '')) }
 function Add-Fix([string]$text) { $script:fixes += "FIX  $text" }
 
 try {
@@ -39,12 +41,30 @@ try {
         if ($now -gt $was) { Add-Fix "$file is $now $unit, over the $max limit and up from $was at $tag. $how" }
         else { $script:notes += "NOTE $file is $now $unit (over $max, but not growing)." }
     }
+    $classes = @{}
     foreach ($f in $files) {
         if ($f -notmatch $code -or (Test-Like $f ($notOurs + @($own.ignore)))) { continue }
-        Test-Size $f ([IO.File]::ReadAllLines("$root/$f").Count) $maxLines { @(Read-Git show "${tag}:$f").Count } 'lines' 'Move something out into its own file (C#: a partial class file), with no behaviour change.'
+        $lines = [IO.File]::ReadAllLines("$root/$f")
+        # shortcut: a file counts whole, for the first partial class in it; count per class if files start to hold several big ones
+        $class = if ($f -like '*.cs') { $lines -match '^\s*([a-z]+\s+)*partial\s+class\s+\w' | Select-Object -First 1 }
+        if ($class) {
+            $space = $lines -match '^\s*namespace\s' | Select-Object -First 1
+            $key = "$($space -replace '^\s*namespace\s+|[\s;{].*$').$($class -replace '^.*?\bclass\s+(\w+).*$', '$1')"
+            if (-not $classes[$key]) { $classes[$key] = @{ lines = 0; files = 0 } }
+            $classes[$key].lines += $lines.Count; $classes[$key].files++
+        }
+        Test-Size $f $lines.Count $maxLines { @(Read-Git show "${tag}:$f").Count } 'lines' 'Move something out into its own file (C#: a partial class file), with no behaviour change.'
+    }
+    # A self-test is a list of separate checks, so its size says nothing.
+    foreach ($c in $classes.GetEnumerator() | Where-Object { $_.Value.lines -gt $maxClass -and $_.Key -notlike '*SelfTest' } | Sort-Object { -$_.Value.lines }) {
+        $notes += "NOTE class $(($c.Key -split '\.')[-1]) is $($c.Value.lines) lines over $($c.Value.files) files (the limit is $maxClass). Before adding to it, move one of its jobs into a class of its own."
     }
     foreach ($f in $files | Where-Object { $_ -in 'CLAUDE.md', '.claude/CLAUDE.md' }) {
-        Test-Size $f ([Text.Encoding]::UTF8.GetByteCount([IO.File]::ReadAllText("$root/$f").Replace("`r", ''))) $maxNotes { [int]@(Read-Git cat-file -s "${tag}:$f")[0] } 'bytes' 'Every chat loads it: move what only some work needs into docs\notes\<area>.md.'
+        Test-Size $f (Get-Bytes $f) $maxNotes { [int]@(Read-Git cat-file -s "${tag}:$f")[0] } 'bytes' 'Every chat loads it: move what only some work needs into docs\notes\<area>.md.'
+    }
+    foreach ($f in $files -like 'docs/notes/*.md') {
+        $size = Get-Bytes $f
+        if ($size -gt $maxArea) { $notes += "NOTE $f is $size bytes (the limit is $maxArea). It's read whole before work on that area: shorten it, or split it by topic." }
     }
 
     # Notes naming a file this project once had and no longer does. (A name it never had is another project's, or a placeholder.)
