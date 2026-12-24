@@ -23,7 +23,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 | Windows, menus, copying and other file work | here, in background test mode, with throwaway files; swarm lanes too | on your own piece |
 | Real mouse and keyboard, the real Recycle Bin, sign-in, PATH, power cuts | the test PC | once, on the finished build, all in one go |
 
-- **No `G:\TestPC` on this computer** (the laptop has none): real mouse and keyboard checks go to the question box (step away, or test it themselves). Power cuts can't be done there: report them as never run, and hold a change that needs them for the PC that has the test PC.
+- **No test PC on this computer** (it's `G:\TestPC` or `C:\TestPC`, whichever is there): real mouse and keyboard checks go to the question box (step away, or test it themselves). Power cuts can't be done there: report them as never run, and hold a change that needs them for the PC that has the test PC.
 - **Windows Sandbox is the last resort**, never a habit: only for something that can't safely run here, on a computer without the test PC. It starts a new Windows each time, so start it once and give it every check.
 - Background testing needs an app that can run a second copy with its own instance name and data folder (FileHub: `FILEHUB_INSTANCE`, `FILEHUB_DATA`). One that can't gets its self-test, and one launch of the combined build.
 
@@ -49,7 +49,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 A Windows 11 PC inside this one, driven from outside through its virtual mouse, keyboard and screen: nothing reaches the owner's input, focus or clipboard. It needs an administrator shell (Claude's already is one on the owner's PC).
 
 ```powershell
-Import-Module G:\TestPC\TestPC.psm1
+Import-Module G:\TestPC\TestPC.psm1          # or C:\TestPC, whichever this computer has
 Enter-TestPC 'FileHub 0.3.240'            # borrow it: clean desktop in about 20 seconds; refuses if another chat has it
 $app = Copy-ToTestPC C:\path\App.exe       # lands in C:\Test; zip a folder first, Expand-Archive it inside
 Start-TestApp $app '--some-argument'       # opens on its visible desktop; -Admin for administrator, no prompt
@@ -64,8 +64,8 @@ Exit-TestPC                                # always, also after a failure: wipes
 - `Invoke-TestPC` runs behind the desktop: it can read files and processes but not see windows. For UI Automation, run the script with `Start-TestApp powershell.exe '-File C:\Test\check.ps1'`, write to a file, then read the file.
 - Check through text first here too; a picture only when how it looks is the question.
 - It has no .NET or other extras installed, on purpose: an app that won't start there won't start on a stranger's PC either.
-- **FileHub's index:** its second drive, "Lookalike", has the folders, file names and dates of the owner's data drives with every file empty. Good for indexing, search, sorting by name or date, and change tracking; not for sizes, previews or real drive speed. The names are private: never put them in a commit, release or screenshot that leaves this PC.
-- The Windows trial ends 2027-03-22. To rebuild it, or to build one on another computer, follow `test-pc\README.md` in `claude-rules`.
+- **FileHub's index** (only in `G:\TestPC`): its second drive, "Lookalike", has the folders, file names and dates of the owner's data drives with every file empty. Good for indexing, search, sorting by name or date, and change tracking; not for sizes, previews or real drive speed. The names are private: never put them in a commit, release or screenshot that leaves this PC.
+- The Windows trial ends 2027-03-22 (`G:\TestPC`) or 2027-03-24 (`C:\TestPC`). To rebuild it, or to build one on another computer, follow `test-pc\README.md` in `claude-rules`.
 
 ## Background test mode
 
