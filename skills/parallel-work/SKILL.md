@@ -52,7 +52,7 @@ Run it with `run_in_background` when the builds and self-tests together may pass
 - After a second failure, `-Hold "<copy>" -Why "<reason>"`: the rest ship, that piece goes in the next release, and the owner is told.
 
 **Quick pieces ship first (2026-12-24).** With file lanes and quick lanes in one swarm, once every agent has reported: `-Hold` each file lane (`-Why "file piece: second release"`), then join, finish (5) and release the others. Then for the file lanes:
-1. Send each one's agent (SendMessage): "run `git merge main` in your copy, test, commit". Don't skip this: the first release empties house-rules' list of who changed the project, and only a lane that runs again gets back on it. Without it the second release goes out with no check for a joint review.
+1. Send each one's agent (SendMessage): "run `git merge main` in your copy, test, commit", so there are fewer conflicts. house-rules keeps held lanes on its list after a release, and wants a joint review after they're joined.
 2. A builder joins them as above and adds their shared lines, then all of 5 again: their own joint review, the safety set, the second release.
 
 ## 5. Finish once

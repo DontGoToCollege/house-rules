@@ -1,5 +1,6 @@
 import type { Register, EngineInterface, ToolCallInput, ToolCallResult } from 'claude-code'
 import { idFiles } from './id-files.ts'
+import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
 import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'
@@ -450,7 +451,7 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
     const changed = [...now].filter(([f, d]) => before.get(f)?.hash !== d.hash && touched(f))
     const sid = await $.session.id()
     const copy = agentId ? laneCopies.get(agentId) : undefined // a lane changes its own copy, nothing in this folder's own diff
-    if (agentId && (copy || changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo, sid, agentId, copy)
+    if (agentId && (copy || changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo.shared, sid, agentId, copy)
     if (!changed.length) return
     const file = `${repo.work}/${sid}.json`
     const all = await readLedgers($, repo.work)
@@ -595,21 +596,9 @@ async function laneGuard($: EngineInterface, e: ToolCallInput, copy: string) {
 // --- several subagents, one release (owner's rule, 2026-12-21; proof instead of a promise since 2026-12-22) ---
 // The overlap gate compares chats; subagents of one chat share its ledger. So the ones that changed the project are listed in
 // <common git dir>/claude-work/<session>.agents. A release then needs: every lane joined or held back (joined.json, written by
-// Join-Lanes.ps1), and, after two or more, a "Joint review" subagent that really ran since the last of them finished (<session>.review).
+// Join-Lanes.ps1), and, after two or more or a lane held from an earlier release, a "Joint review" subagent that ran since (<session>.review).
 const REVIEW_SKIP = 'joint-review:owner-skipped'
 const REVIEW_CALLS = 3 // a review that read nothing isn't one
-type Noted = { id: string; at: number; copy?: string }
-
-async function agentsOf($: EngineInterface, repo: Repo, sid: string): Promise<Noted[]> {
-  const list = JSON.parse(String(await $.fs.read(`${repo.shared}/${sid}.agents`).catch(() => '[]'))) as (string | Noted)[]
-  return list.map(a => typeof a === 'string' ? { id: a, at: 0 } : a) // plain ids before 0.10.0
-}
-
-async function noteAgent($: EngineInterface, repo: Repo, sid: string, id: string, copy?: string) {
-  const others = (await agentsOf($, repo, sid)).filter(a => a.id !== id)
-  await $.fs.write(`${repo.shared}/${sid}.agents`, JSON.stringify([...others, { id, at: Date.now(), copy }]))
-}
-
 async function noteReview($: EngineInterface, agentId: string) {
   const calls = agentCalls.get(agentId) ?? 0
   const agent = (await $.agent.list()).find(a => a.id === agentId)
@@ -627,16 +616,16 @@ async function reviewGate($: EngineInterface, command: string): Promise<{ deny?:
     await ledgerLock // a subagent that just finished may still be being noted
     const sid = await $.session.id()
     if (liveLanes.size && !skip) return { deny: `house-rules stopped this release: ${liveLanes.size} lane(s) are still working. Wait for their reports, then join them.` }
-    const agents = await agentsOf($, repo, sid)
+    const agents = await agentsOf($, repo.shared, sid)
     if (!agents.length) return {}
-    const done = async () => { for (const f of ['agents', 'review']) await $.fs.remove(`${repo.shared}/${sid}.${f}`).catch(() => {}) }
+    const joined = JSON.parse(String(await $.fs.read(`${repo.shared}/joined.json`).catch(() => '{}'))) as Joined
+    const done = () => released($, repo.shared, sid, agents, joined)
     if (skip) return { done }
-    const joined = JSON.parse(String(await $.fs.read(`${repo.shared}/joined.json`).catch(() => '{}'))) as Record<string, { status: string; at: number }>
     const loose = agents.filter(a => a.copy && !(joined[a.copy] && (joined[a.copy]!.status === 'held' || (joined[a.copy]!.status === 'joined' && joined[a.copy]!.at >= a.at))))
     if (loose.length) return { deny: `house-rules stopped this release: these lanes aren't in the project yet, or changed since they were joined:\n${loose.map(a => `- ${a.copy}${joined[a.copy!] ? ` (${joined[a.copy!]!.status})` : ''}`).join('\n')}\nJoin each with the parallel-work skill's Join-Lanes.ps1, or leave it out of this release with its -Hold and -Why.` }
-    const last = Math.max(...agents.map(a => a.at))
+    const due = reviewDue(agents, joined)
     const reviewed = Number(await $.fs.read(`${repo.shared}/${sid}.review`).catch(() => 0))
-    if (agents.length >= 2 && reviewed < last) return { deny: `house-rules stopped this release: ${agents.length} subagents of this chat changed this project since its last release, and no joint review has run since the last of them finished. (1) Start one subagent whose description begins "Joint review", over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds in this chat. (3) Do one clean build and the project's smoke launch. (4) Run this same command again. Only if the owner says to skip the review, add \`# ${REVIEW_SKIP}\`.` }
+    if (reviewed < due.since) return { deny: `house-rules stopped this release: ${due.why}, and no joint review has run since the last of them finished or was joined. (1) Start one subagent whose description begins "Joint review", over everything since the last release tag (\`git diff <last tag>\` plus new files), hunting for bugs where the pieces meet; tell it only to report, not edit. If another chat's work ships too, the same review covers it. (2) Fix what it finds in this chat. (3) Do one clean build and the project's smoke launch. (4) Run this same command again. Only if the owner says to skip the review, add \`# ${REVIEW_SKIP}\`.` }
     return { done }
   } catch (err) {
     return skip ? {} : { deny: `house-rules: the check for a joint review of this chat's subagents failed (${String(err).slice(0, 300)}), so this was stopped. If two or more subagents changed this project since its last release, review their changes together first; then re-run with \`# ${REVIEW_SKIP}\` added and tell the owner why.` }
