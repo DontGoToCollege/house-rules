@@ -15,4 +15,6 @@ if (git status --porcelain) { Write-Host 'Not released: commit the changes first
 git fetch -q
 if ((git rev-parse HEAD) -ne (git rev-parse '@{u}')) { Write-Host 'Not released: push first (as its own command, so the push check sees it).'; exit 1 }
 if (gh release list --limit 200 --json tagName -q '.[].tagName' | Where-Object { $_ -eq "v$version" }) { Write-Host "Not released: v$version is already out. Raise the version in .claude-plugin\plugin.json."; exit 1 }
-gh release create "v$version" --title "house-rules $version" --notes (git log "$(git describe --tags --abbrev=0)..HEAD" --reverse --format=%B | Where-Object { $_ -notmatch '^Co-Authored-By' } | Out-String).Trim()
+$OutputEncoding = New-Object Text.UTF8Encoding $false   # the notes go through a pipe: as an argument, a quote mark in them breaks the command
+(git log "$(git describe --tags --abbrev=0)..HEAD" --reverse --format=%B | Where-Object { $_ -notmatch '^Co-Authored-By' } | Out-String).Trim() | gh release create "v$version" --title "house-rules $version" --notes-file -
+if ($LASTEXITCODE) { Write-Host "Not released: GitHub refused it."; exit 1 }
