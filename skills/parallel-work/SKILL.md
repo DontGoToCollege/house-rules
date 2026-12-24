@@ -35,7 +35,7 @@ If the owner asked for a swarm by name, swarm whatever it says about time and to
 - Lanes test at the same time on this desktop, not on the test PC: there's only one of that.
 
 ## 4. Join
-**Start joining as soon as the last agent has reported (owner's rule, 2026-12-23).** Nothing goes before it: a question about leftovers, cleaning up or anything else that can wait comes at the end, all together, in one question box. The chat that started the agents also joins them, since only it can message them: a handoff comes before the agents start or after the join.
+**Start joining as soon as the last agent has reported (owner's rule, 2026-12-23).** Nothing goes before it: a question about leftovers, cleaning up or anything else that can wait comes at the end, all together, in one question box. After a handoff the new chat joins them: the old one saves each agent's report to `.claude\handoffs\reports\<agent folder>.md`, and the new one starts when the last is there. It can't message those agents, so it resolves a `CONFLICT` or `BROKEN` in the copy itself.
 
 A missing report, or one without proof, isn't a pass. Then join, the one others build on first:
 
