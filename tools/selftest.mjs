@@ -63,6 +63,12 @@ try {
   check('a list of requests brings up the swarm check', (await say('1. fix a\n2. fix b\n3. add c')).includes('Get-SwarmPlan.ps1'))
   check('the word swarm does too', (await say('swarm these please')).includes('Get-SwarmPlan.ps1'))
   check('waiting on another chat is noticed', (await say('wait for the other chat to release')).includes('Waiting on another chat'))
+  for (const text of ['After other chat', 'can you wait for the other chat?', 'hold off until the FileHub chat is done', 'let the other chat finish first', 'do it once that session has released', 'i want you to wait on those other chats'])
+    check(`a request to wait: ${text}`, (await say(text)).includes('Waiting on another chat'))
+  for (const text of ["it needs to be able to go through blockers too because there's been times where it's like \"oh because this was waiting\" or \"it looked like you were doing something\" or whatever, doesnt matter just push the handoff to the next chat",
+    'before anything, explain why everything took so long today, we had to go across 3-4 separate chats, many many subagents, and were all running about an hour each',
+    'are you eating tokens waiting for the other chat?', 'after this chat start a new chat', 'once i drag it onto another tab it should open', "let's make these changes first before handoff"])
+    check(`not a request to wait: ${text.slice(0, 50)}`, !(await say(text)).includes('Waiting on another chat'))
   check('a session report is not the owner', !(await say('<side-sessions-event>wait for the other chat</side-sessions-event>')).includes('Waiting on another chat'))
 
   // --- a command that goes quiet ---
