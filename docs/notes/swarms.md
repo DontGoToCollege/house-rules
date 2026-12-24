@@ -16,4 +16,18 @@
     - Don't have it pick models by price alone: it can't judge whether a model is good enough for a request. Nor switch the main chat's model partway: the new one re-reads the whole chat at full price.
     - Worth revisiting after a few real swarms, with how often each model's work needed fixing.
 - **Quicker finish (0.13.2, owner's yes 2026-12-23).** Three rules in the skills after FileHub's round 1: 45 minutes of agents were followed by about 40 idle minutes (the join waited on a question about leftovers and a handoff) and an hour of checks in a queue for the one test PC, power cuts of unchanged code included. Join at once, check side by side (`parallel-work`, 4 and 5), checks that match the risk (`pc-testing`, "How much to test").
+- **0.14.0 (four changes approved 2026-12-24), from five FileHub swarms of Dec 22-23.** Minutes from request to release:
+
+  | release | calculator said | actual | after the last agent |
+  |---|---|---|---|
+  | 0.3.234 (the only one with no file-moving code) | 55 | 50 | 13 |
+  | 0.3.235 | 51 | 74 | 37 |
+  | 0.3.236 | 53 | 89 | 43 |
+  | 0.3.241 | 55 | 170 | 81 |
+  | 0.3.242 (about 40 idle on a question) | 69 | 164 | 117 |
+
+  - Review first, safety tests once: in 0.3.241 they ran beside the review, which found three serious problems 6 minutes in, so the whole set ran again.
+  - Quick pieces ship first, file pieces in a second release. The first release empties `<session>.agents`, so a held lane is checked for a joint review only if it runs again before the second one (the skill has it merge main). The gate itself doesn't know about held lanes; if that step gets skipped in real use, `done` in `reviewGate` should keep the held ones.
+  - Calculator: `-files` requests get their own agents and 45 extra minutes.
+  - `Join-Lanes.ps1 -Start`: a lane moved `[STAThread]` off Main; it built and passed 514 self-tests, and the app would not have opened a window.
 - **Usage is a warning, never a stop (0.13.4, owner's rule 2026-12-23).** The calculator had an `ASK` answer when the 5-hour or weekly limit looked too close, and FileHub's round 2 was put off for an hour and a half because of it. The owner would rather run to 100% and carry on after the reset. Now it prints `USAGE: RISK` beside its answer; the chat starts anyway and arms a sleep until a minute after the reset to wake itself. Not seen yet: a real limit reached mid-swarm, and whether that sleep wakes the chat then.

@@ -1,14 +1,16 @@
 <# Joins finished swarm lanes into the project one at a time, building and checking after each, and records the result.
 The release gate in hooks/register.ts reads that record (<git dir>\claude-work\joined.json).
 
-    Join-Lanes.ps1 -Repo <project> -Lanes <copy>,<copy> -Build "<command>" [-Check "<command>"]
+    Join-Lanes.ps1 -Repo <project> -Lanes <copy>,<copy> -Build "<command>" [-Check "<command>"] -Start "<command>"|none
     Join-Lanes.ps1 -Repo <project> -Hold <copy> -Why "<reason>"     leave a lane out of this release
     Join-Lanes.ps1 -Repo <project> -CleanUp                         after the release: remove the copies that were joined
 
--Build and -Check are PowerShell commands run in the joining copy (.claude\worktrees\_join), which matches the project folder; a non-zero exit code means they failed.
-A lane that conflicts, or breaks the build or the check, is taken back out and the others carry on. Nothing is pushed.
+-Start starts the built app in its test mode, checks a window really opened and closes it (self-tests pass on an app that never
+shows one). -Start none is for a project with nothing to start.
+-Build, -Check and -Start are PowerShell commands run in the joining copy (.claude\worktrees\_join), which matches the project folder; a non-zero exit code means they failed.
+A lane that conflicts, or breaks the build, the check or the start, is taken back out and the others carry on. Nothing is pushed.
 Exit code: 0 all joined, 1 at least one lane wasn't, 2 couldn't start. #>
-param([Parameter(Mandatory)][string]$Repo, [string[]]$Lanes, [string]$Build, [string]$Check, [string]$Hold, [string]$Why, [switch]$CleanUp)
+param([Parameter(Mandatory)][string]$Repo, [string[]]$Lanes, [string]$Build, [string]$Check, [string]$Start, [string]$Hold, [string]$Why, [switch]$CleanUp)
 $ErrorActionPreference = 'Continue'   # PowerShell 5.1 turns git's progress lines into errors under 'Stop'
 
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }   # git writes UTF-8; without a console there's nothing to set
@@ -68,18 +70,19 @@ if ($CleanUp) {
 $copies = @($Lanes -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $copies) { Stop-Join 'no lanes given.' }
 if (-not $Build) { Stop-Join 'no -Build command given.' }
+if (-not $Start) { Stop-Join 'no -Start command given: give a command that starts the built app in its test mode, checks a window really opened, and closes it, or -Start none for a project with nothing to start.' }
 if (-not (Invoke-Git $Repo @('symbolic-ref', '-q', 'HEAD')).ok) { Stop-Join "the project folder isn't on a branch." }
 $dirty = (Invoke-Git $Repo @('status', '--porcelain')).text -split "`n" | Where-Object { $_ -and $_ -notmatch '\.claude/' }
 if ($dirty) { Stop-Join "the project folder has uncommitted changes (another chat's, or a lane wrote outside its copy):`n$($dirty -join "`n")" }
 
 # Everything is merged, built and undone in a copy of its own; the project folder only moves forward at the end, so whatever another chat does there meanwhile is safe.
-$start = (Invoke-Git $Repo @('rev-parse', 'HEAD')).text
+$began = (Invoke-Git $Repo @('rev-parse', 'HEAD')).text
 if (Test-Path $work) {
     $null = Invoke-Git $work @('reset', '--hard', '-q')
-    $ready = Invoke-Git $work @('checkout', '-q', '--detach', $start)
+    $ready = Invoke-Git $work @('checkout', '-q', '--detach', $began)
     $null = Invoke-Git $work @('clean', '-fdq')              # built files are git-ignored and stay: the next build is quicker
-} else { $ready = Invoke-Git $Repo @('worktree', 'add', '-q', '--detach', $work, $start) }
-if (-not $ready.ok -or (Invoke-Git $work @('rev-parse', 'HEAD')).text -ne $start) { Stop-Join "couldn't prepare the joining copy $work`: $($ready.text)" }
+} else { $ready = Invoke-Git $Repo @('worktree', 'add', '-q', '--detach', $work, $began) }
+if (-not $ready.ok -or (Invoke-Git $work @('rev-parse', 'HEAD')).text -ne $began) { Stop-Join "couldn't prepare the joining copy $work`: $($ready.text)" }
 
 $bad = 0; $in = @()
 foreach ($copy in $copies) {
@@ -89,7 +92,7 @@ foreach ($copy in $copies) {
     if ((Invoke-Git $copy @('status', '--porcelain')).text) { & $fail 'uncommitted' 'the lane has to commit its work first'; continue }
     $commit = (Invoke-Git $copy @('rev-parse', 'HEAD')).text
     $was = $record[(Get-Key $copy)]
-    if ($was.status -eq 'joined' -and $was.commit -eq $commit -and (Test-In $was.into $start)) { Set-Lane $copy 'joined' $was.note $commit $was.into; "ALREADY IN  ${name}"; continue }
+    if ($was.status -eq 'joined' -and $was.commit -eq $commit -and (Test-In $was.into $began)) { Set-Lane $copy 'joined' $was.note $commit $was.into; "ALREADY IN  ${name}"; continue }
     $before = (Invoke-Git $work @('rev-parse', 'HEAD')).text
     $base = Invoke-Git $work @('merge-base', $before, $commit)
     if (-not $base.ok) { & $fail 'unrelated' "its history doesn't come from this project"; continue }
@@ -99,7 +102,7 @@ foreach ($copy in $copies) {
     if ((Invoke-Git $work @('diff', '-U0', $base.text, $commit)).text -match '(?m)^\+\s*<(Assembly|File)?Version>') { $shared += 'the version number' }
     if ($shared) { & $fail 'refused' "it changed $($shared -join ' and '), which belongs to the main chat"; continue }
 
-    $title = (Invoke-Git $copy @('log', '-1', '--format=%s')).text
+    $title = (Invoke-Git $copy @('log', '-1', '--first-parent', '--no-merges', '--format=%s')).text
     $merge = Invoke-Git $work @('merge', '--squash', $commit)
     if (-not $merge.ok) {
         $clash = (Invoke-Git $work @('diff', '--name-only', '--diff-filter=U')).text -split "`n" -join ', '
@@ -117,6 +120,11 @@ foreach ($copy in $copies) {
         $step = Invoke-Step $Check
         if (-not $step.ok) { $step = Invoke-Step $Check; $retried = ' (the check failed once, then passed)' }
         if (-not $step.ok) { $broke = "the check fails with it, twice:`n$($step.tail)" }
+    }
+    if (-not $broke -and $Start -ne 'none') {
+        $step = Invoke-Step $Start
+        if (-not $step.ok) { $step = Invoke-Step $Start; $retried += ' (the start failed once, then worked)' }
+        if (-not $step.ok) { $broke = "the app doesn't start with it`n$($step.tail)" }
     }
     if ($broke) { $null = Invoke-Git $work @('reset', '--hard', '-q', $before); & $fail 'broken' $broke; continue }
     $in += [pscustomobject]@{ copy = $copy; title = $title; commit = $commit; into = (Invoke-Git $work @('rev-parse', 'HEAD')).text; line = "JOINED  ${name}: $title ($($files.Count) files)$retried" }

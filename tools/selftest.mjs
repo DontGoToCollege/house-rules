@@ -99,6 +99,9 @@ try {
   ]) { const got = plan(lanes, room); check(name, want.test(got), got) }
   { const got = plan('L,L,L', 8, 95); check('little usage left is a warning, never a stop', /^SWARM/.test(got) && got.includes('USAGE: RISK'), got) }
   check('plenty of usage left', plan('M,M,M').includes('USAGE: fits'))
+  { const got = plan('L-files-sonnet,L-sonnet-files,L,L'); check('-files and -sonnet go in either order, and two releases are timed', /^SWARM/.test(got) && /quick pieces out after about 49 min, file pieces after about 106\./.test(got), got) }
+  { const got = plan('M-files,L,L,L,L'); check('file work never shares an agent', / \| 1M \| /.test(got), got) }
+  { const got = plan('M,M,M,M,M,M,M,M'); check('quick pieces alone are timed as before', got.includes('8 agents: about 40 min') && !got.includes('Releases:'), got) }
 
   // --- starting lanes: room for two, three asked for in one message ---
   const copies = ['one', 'two', 'three'].map(n => `${top}/.claude/worktrees/${n}`)
@@ -147,7 +150,7 @@ try {
   }
   change(0, 'app.cs', 'line 5\n', 'line five\n'); git(copies[0], 'commit', '-q', '--amend', '-m', 'Café — lane 0'); change(1, 'app.cs', 'line 50\n', 'line fifty\n'); change(2, 'app.cs', 'line 5\n', 'line V\n')
   const joinLanes = (...a) => {
-    const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Join-Lanes.ps1`, '-Repo', top, ...a], { encoding: 'utf8' })
+    const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/parallel-work/Join-Lanes.ps1`, '-Repo', top, ...a, ...(a.includes('-Lanes') && !a.includes('-Start') ? ['-Start', 'none'] : [])], { encoding: 'utf8' })
     return { code: r.status, out: r.stdout + r.stderr }
   }
   const release = (extra = '') => call({ tool: 'PowerShell', command: `.\\publish.ps1${extra}` })
@@ -174,6 +177,8 @@ try {
   for (const id of ['a0', 'a1', 'a2']) await finish(id)
 
   writeFileSync(`${top}/other.cs`, 'someone else is here\n')
+  const unstarted = joinLanes('-Lanes', copies[0], '-Build', 'exit 0', '-Start', '')
+  check('joining needs -Start', unstarted.code === 2 && unstarted.out.includes('-Start none'), unstarted)
   check('joining refuses a folder with uncommitted work', joinLanes('-Lanes', copies[0], '-Build', 'exit 0').code === 2)
   git(top, 'checkout', '-q', '--', 'other.cs')
   const other = joinLanes('-Lanes', copies[0], '-Build', `Set-Content '${top}/theirs.cs' 'mine'; git -C '${top}' add -A; git -C '${top}' commit -qm theirs`)
@@ -186,6 +191,8 @@ try {
   check('a conflict leaves the project clean', git(top, 'status', '--porcelain') === '')
   change(2, 'app.cs', 'line V\n', 'line 5\n'); change(2, 'other.cs', 'other\n', 'broken\n')
   const before = git(top, 'rev-parse', 'HEAD')
+  const shut = joinLanes('-Lanes', copies[2], '-Build', 'exit 0', '-Start', "if ((Get-Content other.cs) -eq 'broken') { exit 1 }")
+  check('a lane the app no longer starts with is taken back out', /BROKEN\s+three: the app doesn't start/.test(shut.out) && git(top, 'rev-parse', 'HEAD') === before && text === readFileSync(`${top}/app.cs`, 'utf8'), shut)
   const broke = joinLanes('-Lanes', copies[2], '-Build', "if ((Get-Content other.cs) -eq 'broken') { 'error: broken'; exit 1 }")
   check('a lane that breaks the build is taken back out',
     /BROKEN\s+three/.test(broke.out) && git(top, 'rev-parse', 'HEAD') === before && readFileSync(`${top}/other.cs`, 'utf8') === 'other\n', broke)
@@ -215,6 +222,23 @@ try {
   check('and the list is emptied', !existsSync(`${top}/.git/claude-work/chat1.agents`))
   const cleaned = joinLanes('-CleanUp')
   check('clean-up removes joined copies and keeps a held one', !existsSync(`${top}/.claude/worktrees/_join`) && !existsSync(copies[0]) && !existsSync(copies[1]) && existsSync(copies[2]), cleaned)
+
+  // --- the held lane's own release: it runs again, is joined, and needs its own review ---
+  git(copies[2], 'reset', '-q', '--hard', head); change(2, 'other.cs', 'other\n', 'later\n')
+  git(copies[2], 'merge', '-q', '--no-edit', 'main')
+  await wake('a2'); await finish('a2')
+  agents.push({ id: 'b', cwd: top, description: 'builder', status: 'running' })
+  await hooks['turn.start']($, { agentId: 'b', text: '' }, async e => e)
+  const late = joinLanes('-Lanes', copies[2], '-Build', 'exit 0', '-Start', 'exit 0')
+  check('a held lane can be joined later, under its own title', late.code === 0 && /JOINED\s+three: lane 2/.test(late.out), late)
+  await call({ tool: 'Edit', agentId: 'b', file_path: `${top}/CHANGELOG.md` }, async () => { writeFileSync(`${top}/CHANGELOG.md`, '# log\n- later\n'); return { result: 'ok' } })
+  await hooks['turn.complete']($, { agentId: 'b', reason: 'answer' }, async e => e)
+  await settle()
+  check('the second release needs a review of its own', (await release()).deny?.includes('no joint review'))
+  await finish('r')
+  const second = await release()
+  check('and then goes through', !second.deny, second)
+  git(top, 'checkout', '-q', '--', 'CHANGELOG.md')
 
   // --- the search behind the overlap check: many names at once, and names that are part of others ---
   const many = Array.from({ length: 3000 }, (_, i) => `someName_${i}`)

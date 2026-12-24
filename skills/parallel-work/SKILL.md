@@ -10,17 +10,18 @@ Each lane is a subagent in its own copy of the project. The owner's rule: a slow
 ## 1. Plan
 1. List the requests, each with what "done" looks like. Requests for different projects don't share a swarm: use one session per project, each with its own release.
 2. Group them into lanes by the code they touch. Different files, or different parts of one file: separate lanes. The same function or behaviour, or one needing the other's result: one lane.
-3. Shared lists (changelog, version, a menu, a settings page) belong to no lane: lanes report the line to add, and the builder that finishes (below) adds them.
-4. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
+3. A request that moves, replaces or deletes the owner's files goes in its own lane or lanes, and in its own release, after the quick pieces (4). All lanes still start together. With only one kind of request, it's one release.
+4. Shared lists (changelog, version, a menu, a settings page) belong to no lane: lanes report the line to add, and the builder that finishes (below) adds them.
+5. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
 
 ## 2. Ask the calculator
 Get the usage figures from `mcp__ccd_session_mgmt__get_usage` if it's there, then:
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Get-SwarmPlan.ps1" -Project "<project folder>" -Lanes M,M-sonnet,S+S,L -FiveHourUsed <n> -WeeklyUsed <n>
+powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Get-SwarmPlan.ps1" -Project "<project folder>" -Lanes M,M-sonnet,S+S,L-files -FiveHourUsed <n> -WeeklyUsed <n>
 ```
 
-One entry per request, `+` between requests that have to share an agent. It tries every number of agents this PC has room for, lets requests share an agent where that's the better trade of time for tokens, and says which share. Swap requests of the same size so the ones in the same area of the code are together. Say its answer in one line and go:
+One entry per request, `+` between requests that have to share an agent, `-files` on one that moves, replaces or deletes the owner's files. It tries every number of agents this PC has room for, lets requests share an agent where that's the better trade of time for tokens, and says which share. Swap requests of the same size so the ones in the same area of the code are together. Say its answer in one line and go:
 - `SWARM`: start, no need to ask.
 - `ONE AT A TIME`: do them the usual way ("Subagents: aimed, not for everything").
 
@@ -41,19 +42,25 @@ If the owner asked for a swarm by name, swarm whatever it says about time and to
 A missing report, or one without proof, isn't a pass. Then the builder joins, the one others build on first:
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Join-Lanes.ps1" -Repo "<project folder>" -Lanes "<copy>,<copy>" -Build "<build command>" -Check "<self-test command>"
+powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Join-Lanes.ps1" -Repo "<project folder>" -Lanes "<copy>,<copy>" -Build "<build command>" -Check "<self-test command>" -Start "powershell -NoProfile -ExecutionPolicy Bypass -File tools\tests\start-check.ps1 -Exe <built exe>"
 ```
 
-Run it with `run_in_background` when the builds and self-tests together may pass two minutes. It puts lanes in one at a time in a joining copy, builds and self-tests after each, takes a lane that conflicts or breaks something back out, and moves the project folder forward only at the end. `STOPPED` means the folder changed meanwhile and nothing went in: run it again. Give a program with a window its self-test as `(Start-Process <exe> -ArgumentList ... -Wait -PassThru).ExitCode -eq 0 -or $(exit 1)`, since PowerShell doesn't wait for one otherwise.
+`-Start` is required: it starts the built app in its test mode, checks a window really opened and closes it, since a lane can build and pass every self-test and still leave an app that opens nothing. `-Start none` is only for a project with nothing to start.
+
+Run it with `run_in_background` when the builds and self-tests together may pass two minutes. It puts lanes in one at a time in a joining copy, builds, self-tests and starts after each, takes a lane that conflicts or breaks something back out, and moves the project folder forward only at the end. `STOPPED` means the folder changed meanwhile and nothing went in: run it again. Give a program with a window its self-test as `(Start-Process <exe> -ArgumentList ... -Wait -PassThru).ExitCode -eq 0 -or $(exit 1)`, since PowerShell doesn't wait for one otherwise.
 - `CONFLICT` or `BROKEN`: the chat sends it to the agent that wrote it (SendMessage): run `git merge main` in its copy, fix it keeping both sides' behaviour, test, commit. Then join that lane again.
 - After a second failure, `-Hold "<copy>" -Why "<reason>"`: the rest ship, that piece goes in the next release, and the owner is told.
 
+**Quick pieces ship first (2026-12-24).** With file lanes and quick lanes in one swarm, once every agent has reported: `-Hold` each file lane (`-Why "file piece: second release"`), then join, finish (5) and release the others. Then for the file lanes:
+1. Send each one's agent (SendMessage): "run `git merge main` in your copy, test, commit". Don't skip this: the first release empties house-rules' list of who changed the project, and only a lane that runs again gets back on it. Without it the second release goes out with no check for a joint review.
+2. A builder joins them as above and adds their shared lines, then all of 5 again: their own joint review, the safety set, the second release.
+
 ## 5. Finish once
 1. A builder subagent adds the shared lines (settings, menus, changelog), and regenerates `docs/MAP.md` where there is one.
-2. **Check everything at the same time, never one after another (owner's rule, 2026-12-23).** The builder makes one clean build of the joined version, then start together:
+2. **Review first, then the safety tests once (owner's change, 2026-12-24, replacing "check everything at the same time" of 2026-12-23 for these two groups).** The builder makes one clean build of the joined version, then start together:
    - one subagent whose description begins "Joint review", over everything since the last release tag, reporting only: bugs where the pieces meet first, then bugs in each piece;
-   - the self-tests and in-app checks, side by side in background test mode;
-   - the hands-on checks on the test PC, collected from the reports and done once: there's only one mouse. `pc-testing` says how much to test. Safety tests that need the test PC too come after them, while the review's fixes are made.
-3. A builder subagent fixes what they find, all in one go. Then a clean build and a smoke launch, and repeat only the checks those fixes touch.
+   - the self-tests and the in-app checks, side by side in background test mode.
+   The safety set (kill at every stage, power cuts, a full drive, files in use) and the hands-on checks on the test PC wait for the review. Meanwhile, write their scripts and try them on one case. A lane may try kill and cancel on its own piece while building it; the full set is only run here.
+3. A builder subagent fixes what the review and checks find, all in one go. Then a clean build and a smoke launch, and repeat only the checks those fixes touch. Then, once, on that build: the safety set and the hands-on checks on the test PC, collected from the reports (there's only one mouse; `pc-testing` says how much to test). What they find is fixed the same way.
 4. One release, every piece in its changelog entry. A second subagent (not the builder) releases features and anything that moves, replaces or deletes files, holding back anything with a failed or unrun safety check; small fixes that don't touch the owner's files the builder releases itself. The chat restarts the app as soon as the release reports. house-rules lets it through once every lane is joined or held and the review ran after the last of them; there's nothing to add to the command.
 5. `Join-Lanes.ps1 -Repo "<project folder>" -CleanUp` removes the copies that went in.

@@ -25,6 +25,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - **Changed code that moves, replaces or deletes the owner's files:** the full set for that code: killed and cancelled at every stage, power cuts, a full drive, files in use.
 - **Code that only writes new files:** cancel and a full drive (no half file left, nothing replaced). No power cuts.
 - **Anything else:** its own checks and one look at the running app.
+- **In a swarm, the full set runs once, on the build with the joint review's fixes in** (owner's change, 2026-12-24; `parallel-work`, 5). While building, a lane may try kill and cancel on its own piece.
 - Safety tests of code that hasn't changed aren't repeated, however important the code is.
 - Put many hands-on checks in one script: each separate look at the test PC costs a minute or more.
 
