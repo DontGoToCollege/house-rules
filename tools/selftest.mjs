@@ -392,7 +392,7 @@ try {
   // --- ways round the list, each found open once ---
   const gate = () => tests('-Gate')
   const change = (f, text) => put(`${rules}/${f}`, text)
-  change('tools/tests/lib.ps1', "'help'\n"); change('tools/tests/try.ps1', '. "$PSScriptRoot/lib.ps1"\n'); change('tools/tests/unused.ps1', 'x\n')
+  change('tools/tests/lib.ps1', "'help'\n"); change('tools/tests/try.ps1', '. "$PSScriptRoot/lib.ps1"\n'); change('tools/tests/unused.ps1', 'x\n'); change('tools/tests/ib.ps1', 'x\n')
   const bad = (covers, name = 'bad') => one(name, 'exit 1', covers), uses = one('uses', '& tools/tests/try.ps1', ['src/B*'])
   listOf(bad(['src/A*']), uses, one('two commands', '', ['src/B*'], { run: ['Add-Content "ran.$PID.log" two', 'cmd /c exit 3', 'Add-Content "ran.$PID.log" after'] }),
     one('leaves a program', "Start-Process ping -NoNewWindow -ArgumentList '-n', '15', '127.0.0.1'", ['src/B*']))
@@ -406,7 +406,7 @@ try {
   check('covering less does not help, also after another run', /NOT PASSED  bad/.test(gate().text), gate())
   listOf(one('bad', "'mended'", ['src/A*']), ...rest)
   check('all mended', tests().code === 0 && gate().code === 0, gate()); ran()
-  change('tools/tests/unused.ps1', 'y\n'); check('a script no check uses changes nothing', gate().code === 0, gate())
+  change('tools/tests/unused.ps1', 'y\n'); change('tools/tests/ib.ps1', 'y\n'); check('a script no check uses changes nothing, also when its name is the end of another', gate().code === 0, gate())
   change('tools/tests/lib.ps1', "'other'\n"); check('a changed helper makes only its check due again', /^NOT PASSED  uses[^\n]*\r?\n3 of 4/.test(gate().text), gate())
   check('and it runs alone', tests().code === 0 && ran() === 'uses')
   for (const [f, text] of [['src/LicenseWindow.cs', 'x\n'], ['src/New.cs', 'var version = Broken();\n']]) { change(f, text); check(`${f} is real code`, gate().text.includes(f), gate()) }

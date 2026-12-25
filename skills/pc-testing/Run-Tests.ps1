@@ -64,7 +64,7 @@ function Get-Scripts($check) {
     while ($texts.Count) {
         $text = $texts.Dequeue()
         foreach ($f in Get-ChildItem -LiteralPath "$root\tools\tests" -File -Recurse | Where-Object { $_.Name -ne 'checks.json' -and $_.Extension -ne '.md' -and $_.Length -lt 1MB }) {
-            if ($found[$f.Name] -or $text.IndexOf($f.Name, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            if ($found[$f.Name] -or $text -notmatch "(?<![\w-])$([regex]::Escape($f.Name))") { continue }   # lib.ps1 isn't my-lib.ps1
             $found[$f.Name] = $true; $texts.Enqueue([IO.File]::ReadAllText($f.FullName))
         }
     }
