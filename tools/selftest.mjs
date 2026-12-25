@@ -26,7 +26,7 @@ const $ = {
       if (o.timeoutMs > 600000) throw new Error('the engine allows ten minutes at most')
       if (argv[0] === 'cmd') return { exitCode: 0, stdout: home.replace(/\//g, '\\'), stderr: '' }
       if (argv.some(a => String(a).endsWith('pc-room.ps1'))) return { exitCode: 0, stdout: JSON.stringify(room), stderr: '' }
-      if (argv[0] !== 'git' && !argv.some(a => String(a).endsWith('Check-Project.ps1'))) return { exitCode: 1, stdout: '', stderr: '' }
+      if (argv[0] !== 'git' && !argv.some(a => /(Check-Project|guest-spans)\.ps1$/.test(a))) return { exitCode: 1, stdout: '', stderr: '' }
       const r = spawnSync(argv[0], argv.slice(1), { cwd: o.cwd, input: o.stdin, encoding: 'utf8' })
       return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
     },
@@ -370,6 +370,36 @@ try {
   ]) {
     const got = await call({ tool: command.startsWith('cat') || /^(EXE|exe|s)=/.test(command) ? 'Bash' : 'PowerShell', command, ...(agent ? { agentId: 'plainAgent' } : {}) })
     check(`test launches: ${stopped ? 'stops' : 'allows'} ${name}`, !!got.deny?.includes('outside its test mode') === stopped, got)
+  }
+  // --- what can only run inside a test PC is left alone; everything on this computer is read as before ---
+  const G = 'C:\\Test\\Tester.exe', H = `& "${back(T)}" --hub x`
+  put(`${home}/scratch/guest.ps1`, 'param($Exe)\n$app = Copy-ToTestPC $Exe\ntry { Start-TestApp $app "--tray"; Invoke-TestPC { & C:\\Test\\Tester.exe --hub x } }\nfinally { Exit-TestPC }\n')
+  put(`${home}/scratch/mixed.ps1`, 'param($Exe)\nStart-TestApp C:\\Test\\Tester.exe\n& $Exe --tray\n')
+  put(`${home}/scratch/fake.ps1`, 'function Invoke-TestPC($b) { & $b }\n')
+  for (const [name, stopped, command, tool = 'PowerShell'] of [
+    ['Start-TestApp', false, `Start-TestApp ${G} '--tray' -Admin`],
+    ['Start-TestApp with a path in a variable', false, `$app = "${G}"\nStart-TestApp $app "--hub $app"`],
+    ['a launch in an Invoke-TestPC block', false, `Invoke-TestPC { & ${G} --hub x }`],
+    ['a long block', false, `$r = Invoke-TestPC -Script {\n  param($n) # don't stop }\n  Start-Process ${G} -ArgumentList "}"\n  Invoke-CimMethod Win32_Process Create -Arguments @{ CommandLine = '${G} --hub' }\n} -ArgumentList 3`],
+    ['a script that only starts it in the test PC', false, `& "${home}/scratch/guest.ps1" -Exe "${T}"`],
+    ['the same script from Git Bash', false, `powershell -File ${home}/scratch/guest.ps1 -Exe "${T}"`, 'Bash'],
+    ['both in one command', true, `Start-TestApp ${G}\n${H}`],
+    ['both in one script', true, `& "${home}/scratch/mixed.ps1" -Exe "${T}"`],
+    ['this computer after the block', true, `Invoke-TestPC { hostname } | ForEach-Object { ${H} }`],
+    ['a block kept in a variable', true, `$go = { ${H} }\nInvoke-TestPC $go`],
+    ['a block run here', true, `Invoke-TestPC { ${H} }.Invoke()`],
+    ['a launch in ArgumentList', true, `Invoke-TestPC { } -ArgumentList (${H})`],
+    ['a launch in a Start-TestApp argument', true, `Start-TestApp (Start-Process "${back(T)}" -PassThru).Path`],
+    ['a launch inside its string', true, `Start-TestApp x "$(${H})"`],
+    ['the names only in quotes', true, `Write-Output “Invoke-TestPC {”; ${H}; Write-Output “}”`],
+    ['the names only in a comment', true, `# Invoke-TestPC {\n${H}\n# }`],
+    ['a stand-in of its own', true, `function Invoke-TestPC($b) { & $b }\nInvoke-TestPC { ${H} }`],
+    ['a stand-in from a script', true, `. "${home}/scratch/fake.ps1"\nInvoke-TestPC { ${H} }`],
+    ['text PowerShell cannot read', true, `Invoke-TestPC { ${H}`],
+    ['the names in Git Bash', true, `Invoke-TestPC {\n"${T}" --hub x\n}`, 'Bash'],
+  ]) {
+    const got = await call({ tool, command, agentId: 'plainAgent' })
+    check(`test PC: ${stopped ? 'stops' : 'allows'} ${name}`, !!got.deny?.includes('outside its test mode') === stopped, got)
   }
   check('the marker does not work for an agent', (await call({ tool: 'PowerShell', agentId: 'plainAgent', command: `& "${dev('Plain')}" # test-launch:ok` })).deny?.includes('no test mode yet'))
 } catch (err) { failed++; console.log(`FAIL the self-check itself: ${err.stack}`) }

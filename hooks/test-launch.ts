@@ -5,6 +5,10 @@ import type { EngineInterface } from 'claude-code'
 // A launch counts when it's a build output, an agent's copy, a temp or archived copy, or anything an agent starts. The app the owner
 // uses (at the project's root) stays startable from the main chat, for releases.
 // shortcut: reads the command and the scripts it names, not what a program starts by itself; an app that sees it runs from a build folder covers that.
+// What can only run inside a test PC (Start-TestApp, a block written after Invoke-TestPC) isn't a launch here (guest-spans.ps1).
+const GUEST = /\b(Invoke-TestPC|Start-TestApp)\b/i
+// text that could make those names mean something on this computer: then nothing is left out
+const REDEFINED = /\b(function|filter)\s+(\w+:)?(Invoke-TestPC|Start-TestApp)\b|\b(Set-Alias|New-Alias|sal|nal)\b|\b(function|alias):/i
 const OK = 'test-launch:ok'
 const LAUNCHES = /\.exe\b|\bdotnet\s+run\b|\.(ps1|cmd|bat|sh|py|mjs|js)\b/i
 const BUILT = /\/\.claude\/worktrees\/|\/bin\/([^/]+\/)?(debug|release)\/|\/(dist|publish)\/|\/target\/([^/]+\/)?(debug|release)\/|\/versions\/archive\/|\/(temp|tmp|scratchpad)\//i
@@ -76,8 +80,27 @@ export function launches(text: string, handed?: string): { exe: string; statemen
   return found
 }
 
+/** PowerShell text without what can only run inside a test PC. Anything going wrong leaves it whole. */
+async function hostPart($: EngineInterface, text: string) {
+  if (!GUEST.test(text)) return text
+  const ascii = JSON.stringify(text).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  try {
+    const script = `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/hooks/guest-spans.ps1`
+    const r = await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { stdin: ascii, timeoutMs: 20000 })
+    if (r.exitCode !== 0) return text
+    let out = text, from = text.length
+    for (const [start, end, standIn] of (JSON.parse(r.stdout) as [number, number, string][]).sort((a, b) => b[0] - a[0])) {
+      if (end > from) continue // inside a block that is left out anyway
+      out = out.slice(0, start) + standIn + out.slice(end)
+      from = start
+    }
+    return out
+  } catch { return text }
+}
+
 const why = (app: string, modes: string[], agent: boolean) => [
   `house-rules blocked this: it starts ${app} outside its test mode. A copy started like that acts as the owner's real app: FileHub copies removed the sign-in task, changed PATH and took the focus this way (2026-12-22).`,
+  `To drive it inside a test PC instead, use Start-TestApp or write the launch inside \`Invoke-TestPC { ... }\`, in the PowerShell tool or a .ps1.`,
   modes.length ? `Put ${modes.join(' or ')} on that launch, written out in the same statement, and on every later one, the ones that only send a command to a running copy included. Give the copy its own instance name and data folder too (pc-testing skill, "Background test mode").`
     : `${app} has no test mode yet. Give it one first (pc-testing skill, "Background test mode"): no sign-in, PATH, registry, hotkey, hook or tray changes, its own instance name and data folder, and no focus.`,
   agent ? `Agents never start the owner's own copy. If the app can't be tested this way, leave that check out and report it.`
@@ -85,8 +108,10 @@ const why = (app: string, modes: string[], agent: boolean) => [
 ].join(' ')
 
 /** Why a shell command may not run: it starts a test copy of one of the owner's apps without that app's test flag. */
-export async function testLaunch($: EngineInterface, command: string, cwd: string, projects: string, agent: boolean): Promise<string | undefined> {
+export async function testLaunch($: EngineInterface, command: string, cwd: string, projects: string, agent: boolean, powershell = false, guest = true): Promise<string | undefined> {
   if (!LAUNCHES.test(command) || (!agent && command.includes(OK))) return undefined
+  if (REDEFINED.test(command)) guest = false
+  const here = guest && powershell ? await hostPart($, command) : command
   const text = filledIn(slashes(withoutWritten(command)))
   const cd = [...text.matchAll(/(?:^|&&|;|\n)\s*(?:cd|Set-Location|sl|pushd)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g)].at(-1)
   const into = cd ? cd[1] ?? cd[2] ?? cd[3] : ''
@@ -94,11 +119,11 @@ export async function testLaunch($: EngineInterface, command: string, cwd: strin
   const full = (p: string) => absolute(p) ? p : `${base}/${p.replace(/^(\.\/)+/, '')}`
   const names = (await $.fs.list(projects).catch(() => [])).filter(d => d.kind === 'dir').map(d => d.name)
 
-  const starts = launches(command).map(l => ({ ...l, all: l.statement }))
+  const starts = launches(here).map(l => ({ ...l, all: l.statement }))
   // its arguments are set in a statement of their own
-  if (/ProcessStartInfo|FileName\s*=/i.test(command)) for (const s of starts) s.all = text
+  if (/ProcessStartInfo|FileName\s*=/i.test(here)) for (const s of starts) s.all = text
   // the scripts it runs, and the ones those run
-  const queue = [{ text, passed: command, at: '' }]
+  const queue = [{ text: here === command ? text : filledIn(slashes(withoutWritten(here))), passed: command, at: '' }]
   for (let n = 0; n < queue.length && n < 20; n++) {
     const run = queue[n]
     const handed = [...run.text.matchAll(EXE)].map(m => m[2] ?? m[3]).find(x => !SHELLS.test(x))
@@ -109,7 +134,10 @@ export async function testLaunch($: EngineInterface, command: string, cwd: strin
       if (stat.kind !== 'file' || stat.size > 200_000) continue
       // the script's own parameters, as the command that runs it gives them
       const given = [...run.text.matchAll(/\s-(\w+)\s+("[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*)/g)].map(p => `\n$${p[1]} = ${p[2]}`).join('')
-      const body = await $.fs.read(path) + given
+      const raw = await $.fs.read(path)
+      // a script that redefines those names: read everything again as it stands
+      if (guest && REDEFINED.test(raw)) return testLaunch($, command, cwd, projects, agent, powershell, false)
+      const body = (guest && /\.ps1$/i.test(path) ? await hostPart($, raw) : raw) + given
       // arguments handed on ($args, "$@") are the ones on that command
       for (const l of launches(body, handed)) starts.push({ ...l, all: /[$@]/.test(l.statement) ? `${l.statement} ${run.text}` : l.statement })
       queue.push({ text: filledIn(slashes(withoutWritten(body))), passed: path, at: path.slice(0, path.lastIndexOf('/')) })

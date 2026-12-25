@@ -738,7 +738,7 @@ export const register: Register = on => {
     if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return subNudge(await focusWarning($, await next(e)))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
-    const guarded = (await repoGuard($, command)) ?? (await testLaunch($, command, lane ?? await $.session.cwd(), `${home}/Music/Claude/Projects`, !!e.agentId))
+    const guarded = (await repoGuard($, command)) ?? (await testLaunch($, command, lane ?? await $.session.cwd(), `${home}/Music/Claude/Projects`, !!e.agentId, e.tool === 'PowerShell'))
     if (guarded) return { deny: guarded }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
