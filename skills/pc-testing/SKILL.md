@@ -48,9 +48,11 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 
 A Windows 11 PC inside this one, driven from outside through its virtual mouse, keyboard and screen: nothing reaches the owner's input, focus or clipboard. It needs an administrator shell (Claude's already is one on the owner's PC).
 
+A computer can have several (`C:\TestPC` has three), so several chats test at once. `Enter-TestPC` borrows a free one; every other command then goes to the one this chat borrowed.
+
 ```powershell
 Import-Module G:\TestPC\TestPC.psm1          # or C:\TestPC, whichever this computer has
-Enter-TestPC 'FileHub 0.3.240'            # borrow it: clean desktop in about 20 seconds; refuses if another chat has it
+Enter-TestPC 'FileHub 0.3.240'            # borrow one: clean desktop in about 20 seconds; waits if all are taken
 $app = Copy-ToTestPC C:\path\App.exe       # lands in C:\Test; zip a folder first, Expand-Archive it inside
 Start-TestApp $app '--some-argument'       # opens on its visible desktop; -Admin for administrator, no prompt
 Invoke-TestClick 500 400                   # -Button 2 for right, -Double; Invoke-TestDrag x1 y1 x2 y2; Move-TestMouse to hover
@@ -61,6 +63,8 @@ Exit-TestPC                                # always, also after a failure: wipes
 ```
 
 - **Always `Exit-TestPC` when done**, in a `finally` when it's one script. Everything inside is thrown away, so copy out what matters first (`Invoke-TestPC { Get-Content ... }`). A borrow older than 2 hours counts as forgotten.
+- **Waiting:** a fourth borrow, or one more than the free memory allows, waits up to `-WaitMinutes` (60). Run the script in the background so the command's time limit doesn't cut the wait.
+- A script never names the VM: `Get-TestVM` gives the borrowed one (`Start-VM (Get-TestVM)`). A chat with two borrowed at once sets `$env:TESTPC_VM` in each command to say which. No `Get-TestVM`? That computer's `TestPC.psm1` is old: copy the one in `claude-rules\test-pc` over it.
 - `Invoke-TestPC` runs behind the desktop: it can read files and processes but not see windows. For UI Automation, run the script with `Start-TestApp powershell.exe '-File C:\Test\check.ps1'`, write to a file, then read the file.
 - Check through text first here too; a picture only when how it looks is the question.
 - It has no .NET or other extras installed, on purpose: an app that won't start there won't start on a stranger's PC either.
