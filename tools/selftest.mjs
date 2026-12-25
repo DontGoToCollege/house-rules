@@ -373,7 +373,7 @@ try {
   }
   // --- what can only run inside a test PC is left alone; everything on this computer is read as before ---
   const G = 'C:\\Test\\Tester.exe', H = `& "${back(T)}" --hub x`
-  put(`${home}/scratch/guest.ps1`, 'param($Exe)\n$app = Copy-ToTestPC $Exe\ntry { Start-TestApp $app "--tray"; Invoke-TestPC { & C:\\Test\\Tester.exe --hub x } }\nfinally { Exit-TestPC }\n')
+  put(`${home}/scratch/guest.ps1`, '\uFEFF# drives it in the test PC\nparam($Exe)\n$app = Copy-ToTestPC $Exe\ntry { Start-TestApp $app "--tray"; Invoke-TestPC { & C:\\Test\\Tester.exe --hub x } }\nfinally { Exit-TestPC }\n')
   put(`${home}/scratch/mixed.ps1`, 'param($Exe)\nStart-TestApp C:\\Test\\Tester.exe\n& $Exe --tray\n')
   put(`${home}/scratch/fake.ps1`, 'function Invoke-TestPC($b) { & $b }\n')
   for (const [name, stopped, command, tool = 'PowerShell'] of [

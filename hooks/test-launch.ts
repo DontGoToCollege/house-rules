@@ -83,6 +83,7 @@ export function launches(text: string, handed?: string): { exe: string; statemen
 /** PowerShell text without what can only run inside a test PC. Anything going wrong leaves it whole. */
 async function hostPart($: EngineInterface, text: string) {
   if (!GUEST.test(text)) return text
+  text = text.replace(/^\uFEFF/, '') // PowerShell would read a byte-order mark as part of the first word
   const ascii = JSON.stringify(text).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
   try {
     const script = `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/hooks/guest-spans.ps1`
