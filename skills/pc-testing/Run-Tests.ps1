@@ -17,6 +17,8 @@ The list is <project>\tools\tests\checks.json. It goes public with the project: 
                     "where": "here",                           here: two at a time, or testpc: in this order on a borrowed test PC, or on
                                                                two when a second is free (so no check may need what an earlier one left)
                     "pass": "REDO: 0 bad",                     a pattern the output must have, besides exit code 0. Optional
+                    "general": true,                           says little about any one file ("does it start"): what only this covers
+                                                               is still named as not covered. Optional
                     "clean": true,                             start on a freshly wiped test PC: for one that counts what's there. Optional
                     "minutes": 15 } ] }                        stopped after this long. Optional
 
@@ -145,7 +147,7 @@ try {
     $gone = @($done.Keys | Where-Object { $_ -notin $checks.name -and (Test-Due $done[$_].covers) })
     $due = @($checks | Where-Object { (Test-Due $_.covers) -or ($done.Contains($_.name) -and (Test-Due (Get-Covers $_ $done[$_.name]))) })
     $todo = @($due | Where-Object { $was = $done[$_.name]; !$was -or $was.status -ne 'passed' -or (Test-Stale $_ $was) })
-    $bare = @(if ($tag) { Get-Changed $tag | Where-Object { $f = $_; $f -notmatch '^(tools/tests|\.claude)/|(^|/)\.git' -and !($checks | Where-Object { Test-Covers $_.covers $f }) } })
+    $bare = @(if ($tag) { Get-Changed $tag | Where-Object { $f = $_; $f -notmatch '^(tools/tests|\.claude)/|(^|/)\.git' -and !($checks | Where-Object { !$_.general -and (Test-Covers $_.covers $f) }) } })
 
     function Get-Why($c) { $was = $done[$c.name]; if (!$was -or $was.status -eq 'never ran') { "never ran$(if ($was.why) { ": $($was.why)" })" } elseif ($was.status -eq 'failed') { "failed: $($was.why)" } else { 'the code it covers, or its script, changed since it passed' } }
     function Write-Extra {
