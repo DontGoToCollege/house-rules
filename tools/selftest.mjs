@@ -1,12 +1,24 @@
 // Runs the real hooks (hooks/register.ts) and Join-Lanes.ps1 against a throwaway project in the temp folder, with the engine faked.
-//     node tools/selftest.mjs      prints what failed; exit code 1 if anything did. publish.ps1 runs it before a release.
-import { execFileSync, spawnSync } from 'node:child_process'
+//     node tools/selftest.mjs [part]   prints what failed; exit code 1 if anything did. publish.ps1 runs it before a release.
+// Its parts (PARTS) don't depend on each other: without one named they all run at once, each with a throwaway project of its own.
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
+
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'holes'], only = process.argv[2]
+if (!only) {
+  const codes = await Promise.all(PARTS.map(p => new Promise(done => {
+    let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
+    for (const s of [run.stdout, run.stderr]) s.on('data', d => { out += d })
+    run.on('close', code => { process.stdout.write(`${p}: ${out}`); done(code) })
+  })))
+  process.exit(codes.some(c => c !== 0) ? 1 : 0)
+}
+if (!PARTS.includes(only)) throw new Error(`no part ${only}: ${PARTS.join(', ')}`)
 
 const plugin = join(dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/')
 const home = mkdtempSync(join(tmpdir(), 'house-rules-')).replace(/\\/g, '/')
@@ -26,7 +38,7 @@ const $ = {
       if (o.timeoutMs > 600000) throw new Error('the engine allows ten minutes at most')
       if (argv[0] === 'cmd') return { exitCode: 0, stdout: home.replace(/\//g, '\\'), stderr: '' }
       if (argv.some(a => String(a).endsWith('pc-room.ps1'))) return { exitCode: 0, stdout: JSON.stringify(room), stderr: '' }
-      if (argv[0] !== 'git' && !argv.some(a => /(Check-Project|guest-spans)\.ps1$/.test(a))) return { exitCode: 1, stdout: '', stderr: '' }
+      if (argv[0] !== 'git' && !argv.some(a => /(Check-Project|guest-spans|Run-Tests)\.ps1$/.test(a))) return { exitCode: 1, stdout: '', stderr: '' }
       const r = spawnSync(argv[0], argv.slice(1), { cwd: o.cwd, input: o.stdin, encoding: 'utf8' })
       return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
     },
@@ -58,6 +70,7 @@ try {
   const head = git(top, 'rev-parse', 'HEAD')
   await hooks['session.start']($, {}, async e => e)
 
+  if (only === 'talk') {
   // --- what the owner types ---
   check('a plain message passes', (await say('hello there')) === '')
   check('a list of requests brings up the swarm check', (await say('1. fix a\n2. fix b\n3. add c')).includes('Get-SwarmPlan.ps1'))
@@ -114,6 +127,8 @@ try {
   { const got = plan('M-files,L,L,L,L'); check('file work never shares an agent', / \| 1M \| /.test(got), got) }
   { const got = plan('M,M,M,M,M,M,M,M'); check('quick pieces alone are timed as before', got.includes('8 agents: about 40 min') && !got.includes('Releases:'), got) }
 
+  }
+  if (only === 'lanes') {
   // --- starting lanes: room for two, three asked for in one message ---
   const copies = ['one', 'two', 'three'].map(n => `${top}/.claude/worktrees/${n}`)
   const start = i => call({ tool: 'Agent', description: `lane ${i}`, prompt: 'do it', isolation: 'worktree', tool_use_id: `lane${i}` }, async x => {
@@ -258,6 +273,8 @@ try {
   const second = await release()
   check('and then goes through, emptying the list', !second.deny && !existsSync(`${top}/.git/claude-work/chat1.agents`), second)
 
+  }
+  if (only === 'overlap') {
   // --- the search behind the overlap check: many names at once, and names that are part of others ---
   const many = Array.from({ length: 3000 }, (_, i) => `someName_${i}`)
   put(`${top}/names.cs`, `${many.join('\n')}\nFoo.Bar my-name XFooX\n`); put(`${top}/names2.cs`, 'Foo\n')
@@ -284,6 +301,8 @@ try {
   check('work noted after the last release does', open.context?.join().includes('The other'), open)
   rmSync(`${top}/.git/claude-work/chat2.json`); git(top, 'checkout', '-q', '--', 'app.cs')
 
+  }
+  if (['projects', 'list', 'holes'].includes(only)) {
   // --- the project check: a second project, released once with one file already too big ---
   const rules = `${home}/Music/Claude/Projects/Rules`
   const lines = n => 'x\n'.repeat(n)
@@ -296,6 +315,7 @@ try {
   for (const [k, v] of [['user.name', 't'], ['user.email', 't@example.com'], ['core.autocrlf', 'false']]) git(rules, 'config', k, v)
   git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'start'); git(rules, 'tag', 'v1.0.0')
   const publish = (extra = '') => call({ tool: 'PowerShell', command: `& "${rules}/publish.ps1"${extra}` })
+  if (only === 'projects') {
   const fine = await publish()
   check('a big file that did not grow may ship', !fine.deny, fine)
   const told = (fine.context ?? []).join('\n')
@@ -326,6 +346,78 @@ try {
   git(rules, 'rm', '-q', 'old.cs'); git(rules, 'commit', '-qm', 'drop')
   const stale = await publish()
   check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
+  }
+  // --- the test list: one run, only what the changes call for, and no release before it passed ---
+  if (only === 'list' || only === 'holes') {
+  put(`${rules}/README.md`, 'x\n')
+  const listOf = (...checks) => put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: "Add-Content built.log 'once'", checks }))
+  const one = (name, run, covers = ['src/A*'], more = {}) => ({ name, covers, run: `Add-Content "ran.$PID.log" '${name}'; ${run}`, where: 'here', ...more })
+  const tests = (...a) => { const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/pc-testing/Run-Tests.ps1`, '-Project', rules, ...a], { encoding: 'utf8' }); return { code: r.status, text: r.stdout + r.stderr } }
+  // each check writes a file of its own: two adding to one at the same moment lose a line
+  const ran = () => readdirSync(rules).filter(f => /^ran\..*log$/.test(f)).flatMap(f => { const l = readFileSync(`${rules}/${f}`, 'utf8').trim().split(/\r?\n/); rmSync(`${rules}/${f}`); return l }).sort().join()
+  put(`${rules}/.gitignore`, '*.log\n'); put(`${rules}/src/App.csproj`, `${readFileSync(`${rules}/src/App.csproj`, 'utf8')}\n`); put(`${rules}/src/A.cs`, 'one\n'); put(`${rules}/src/B.cs`, 'one\n')
+  await new Promise(r => setTimeout(r, 1100)) // the newest release is found by its date, in whole seconds
+  git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'list'); git(rules, 'tag', 'v1.0.1')
+  if (only === 'list') {
+  const good = one('good', "'fine: 0 bad'", ['src/A*'], { pass: ': 0 bad' }), mend = one('mends', 'if (!(Test-Path src/fix*)) { exit 3 }')
+  listOf(good, mend, one('words', "'fine: 2 bad'", ['src/B*'], { pass: ': 0 bad' }), one('hangs', 'Start-Sleep 60', ['src/B*'], { minutes: 0.3 }), one('other', "'x'", ['src/Big*']))
+  check('nothing changed, nothing due', tests('-Gate').code === 0 && !(await publish()).deny)
+  put(`${rules}/src/A.cs`, 'two\n'); put(`${rules}/src/B.cs`, 'two\n'); put(`${rules}/src/C.cs`, 'new\n')
+  const before = await publish()
+  check('no release before the list ran', before.deny?.includes('NOT PASSED  good') && !before.deny.includes('other'), before)
+  check("the owner's word lets it through", !(await publish(' # tests:owner-skipped')).deny)
+  const first = tests()
+  check('one run does every due check, past failures', first.code === 1 && ran() === 'good,hangs,mends,words', first)
+  check('it says what failed and why', /FAILED  mends: exit code 3/.test(first.text) && /FAILED  words: its output has no/.test(first.text) && /FAILED  hangs: stopped after/.test(first.text) && /PASSED  1 of 4: good/.test(first.text), first)
+  check('and what nothing covers', first.text.includes('NO CHECK COVERS 1 changed file(s): src/C.cs'), first)
+  listOf(good, mend); check('deleting a failed check does not help', (await publish()).deny?.includes('TAKEN OFF THE LIST after testing started: words, hangs'))
+  const calm = ['words', 'hangs'].map(n => one(n, "'now: 0 bad'", ['src/B*']))
+  listOf(good, mend, ...calm); put(`${rules}/src/fixed.cs`, 'x\n'); put(`${rules}/src/B.cs`, 'three\n')
+  const second = tests()
+  check('the next run repeats only what is needed', ran() === 'hangs,mends,mends,mends,mends,words', second)
+  check('then all have passed', second.code === 0 && second.text.includes('PASSED  4 of 4'), second)
+  check('and a check that passed with nothing changed had to do it four times', second.text.includes('mends: it failed once before with nothing changed'), second)
+  const through = await publish()
+  check('the release goes through and names what is not covered', !through.deny && through.context?.join().includes('src/C.cs'), through)
+  put(`${rules}/src/App.csproj`, readFileSync(`${rules}/src/App.csproj`, 'utf8') + '<Version>2.0.0</Version>\n'); put(`${rules}/notes.md`, 'x')
+  listOf({ ...good, covers: ['src/A*', 'src/App.csproj'] }, mend, ...calm); check('a new version number and notes change nothing', tests('-Gate').code === 0, tests('-Gate'))
+  put(`${rules}/src/A.cs`, 'three\n'); check('changed code makes its checks due again', /NOT PASSED  good.*changed since it passed[\s\S]*2 of 4/.test(tests('-Gate').text), tests('-Gate'))
+  put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: 'exit 5', checks: [good] })); ran()
+  const unbuilt = tests(); check('a failed build runs nothing', unbuilt.code === 1 && ran() === '' && unbuilt.text.includes('nothing ran'), unbuilt)
+  put(`${rules}/tools/tests/checks.json`, '{ not json'); check('a list that cannot be read stops the release', (await publish()).deny?.includes("couldn't be used"))
+  rmSync(`${rules}/tools`, { recursive: true })
+  }
+  if (only === 'holes') {
+  // --- ways round the list, each found open once ---
+  const gate = () => tests('-Gate')
+  const change = (f, text) => put(`${rules}/${f}`, text)
+  change('tools/tests/lib.ps1', "'help'\n"); change('tools/tests/try.ps1', '. "$PSScriptRoot/lib.ps1"\n'); change('tools/tests/unused.ps1', 'x\n')
+  const bad = (covers, name = 'bad') => one(name, 'exit 1', covers), uses = one('uses', '& tools/tests/try.ps1', ['src/B*'])
+  listOf(bad(['src/A*']), uses, one('two commands', '', ['src/B*'], { run: ['Add-Content "ran.$PID.log" two', 'cmd /c exit 3', 'Add-Content "ran.$PID.log" after'] }),
+    one('leaves a program', "Start-Process ping -NoNewWindow -ArgumentList '-n', '15', '127.0.0.1'", ['src/B*']))
+  git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'more'); await new Promise(r => setTimeout(r, 1100)); git(rules, 'commit', '-q', '--allow-empty', '-m', 'x'); git(rules, 'tag', 'v1.0.2')
+  change('src/A.cs', 'two\n'); change('src/B.cs', 'two\n')
+  const ranAll = tests()
+  check('the first command that fails ends a check', ran() === 'bad,leaves a program,two,uses' && /FAILED  two commands: exit code 3/.test(ranAll.text), ranAll)
+  check('a program left behind does not break the run', /PASSED  2 of 4: uses, leaves a program/.test(ranAll.text), ranAll)
+  const rest = [uses, one('two commands', "'x'", ['src/B*']), one('leaves a program', "'x'", ['src/B*'])]
+  listOf(bad(['src/Z*']), ...rest); tests(); ran()
+  check('covering less does not help, also after another run', /NOT PASSED  bad/.test(gate().text), gate())
+  listOf(one('bad', "'mended'", ['src/A*']), ...rest)
+  check('all mended', tests().code === 0 && gate().code === 0, gate()); ran()
+  change('tools/tests/unused.ps1', 'y\n'); check('a script no check uses changes nothing', gate().code === 0, gate())
+  change('tools/tests/lib.ps1', "'other'\n"); check('a changed helper makes only its check due again', /^NOT PASSED  uses[^\n]*\r?\n3 of 4/.test(gate().text), gate())
+  check('and it runs alone', tests().code === 0 && ran() === 'uses')
+  for (const [f, text] of [['src/LicenseWindow.cs', 'x\n'], ['src/New.cs', 'var version = Broken();\n']]) { change(f, text); check(`${f} is real code`, gate().text.includes(f), gate()) }
+  const failing = one('bad', 'exit 1', ['src/A*']); listOf(failing, ...rest)
+  git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'next'); git(rules, 'tag', 'v1.0.3')
+  check('tagging first does not empty the list', /NOT PASSED  bad/.test(gate().text), gate())
+  put(`${rules}/.git/claude-work/tests-done.json`, '{ "tag": "v1'); check('results cut short count as never run', gate().code === 1 && gate().text.includes('never ran'), gate())
+  rmSync(`${rules}/tools/tests/checks.json`); check('nor does deleting it', (await publish()).deny?.includes('the last release had it'))
+  }
+  }
+  }
+  if (only === 'projects') {
   // --- a test copy of an app starts in its test mode ---
   const apps = `${home}/Music/Claude/Projects`
   for (const [app, code] of [['Tester', 'args.Contains("--test")'], ['Smoker', 'if (a == "--smoke" || a == "--selftest")'], ['Plain', 'nothing']]) {
@@ -371,6 +463,10 @@ try {
     const got = await call({ tool: command.startsWith('cat') || /^(EXE|exe|s)=/.test(command) ? 'Bash' : 'PowerShell', command, ...(agent ? { agentId: 'plainAgent' } : {}) })
     check(`test launches: ${stopped ? 'stops' : 'allows'} ${name}`, !!got.deny?.includes('outside its test mode') === stopped, got)
   }
+  put(`${apps}/Tester/tools/tests/checks.json`, JSON.stringify({ checks: [{ name: 'bare', run: `& "${T}" --hub x` }] }))
+  const listRun = `powershell -File C:/x/Run-Tests.ps1 -Project "${apps}/Tester"`
+  check('a test list that starts the app bare is stopped', (await call({ tool: 'PowerShell', command: listRun })).deny?.includes('The check "bare"'))
+  check('reading the list is not', !(await call({ tool: 'PowerShell', command: `${listRun} -List` })).deny)
   // --- what can only run inside a test PC is left alone; everything on this computer is read as before ---
   const G = 'C:\\Test\\Tester.exe', H = `& "${back(T)}" --hub x`
   put(`${home}/scratch/guest.ps1`, '\uFEFF# drives it in the test PC\nparam($Exe)\n$app = Copy-ToTestPC $Exe\ntry { Start-TestApp $app "--tray"; Invoke-TestPC { & C:\\Test\\Tester.exe --hub x } }\nfinally { Exit-TestPC }\n')
@@ -402,6 +498,7 @@ try {
     check(`test PC: ${stopped ? 'stops' : 'allows'} ${name}`, !!got.deny?.includes('outside its test mode') === stopped, got)
   }
   check('the marker does not work for an agent', (await call({ tool: 'PowerShell', agentId: 'plainAgent', command: `& "${dev('Plain')}" # test-launch:ok` })).deny?.includes('no test mode yet'))
+  }
 } catch (err) { failed++; console.log(`FAIL the self-check itself: ${err.stack}`) }
 finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) }
 console.log(`${passed} passed, ${failed} failed`)

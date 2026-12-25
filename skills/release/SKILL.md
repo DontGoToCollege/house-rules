@@ -20,6 +20,8 @@ house-rules runs `Check-Project.ps1` (next to this file) before every release an
 - **A project's own rules** go in its `.claude\checks.json` (format at the top of the script): "only X may call Y", "never use Z in this folder". When a written rule gets broken and a pattern can catch it, add it there, see it fail on the broken code, then cut the written rule to a line. `ignore` is for code that isn't ours (a fork's original source), never for getting past a rule.
 - Put context in file names and folders where a rule can use it: `Report.Export.cs`, or a folder that may not use another one.
 
+**The test list** (0.16.0): in a project with a `tools\tests\checks.json`, the release also waits until every check that the changes since the last release call for has passed on this code. `Run-Tests.ps1` in the `pc-testing` skill runs them all in one go.
+
 ## Releasing
 - Built programs (.exe etc.) never go in the code history: `.gitignore` them along with `Versions/`, and attach each release's program to a GitHub Release instead (`gh release create v<version> <file>`). The release page is the link to share with people.
 - Archived builds in `Versions\Archive` must be byte-identical to the matching Release assets (GitHub's copy wins if they differ), and anything kept locally outside git (old source snapshots and the like) is attached to its Release.

@@ -21,7 +21,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 |---|---|---|
 | Plain logic (parsing, sizes, sorting, paths) | the app's built-in `--selftest` | after the change |
 | Windows, menus, copying and other file work | here, in background test mode, with throwaway files; swarm lanes too | on your own piece |
-| Real mouse and keyboard, the real Recycle Bin, sign-in, PATH, power cuts | the test PC | once, on the finished build, all in one go |
+| Real mouse and keyboard, the real Recycle Bin, sign-in, PATH, power cuts | the test PC | once, on the finished build, by the test list (below) |
 
 - **No test PC on this computer** (it's `G:\TestPC` or `C:\TestPC`, whichever is there): real mouse and keyboard checks go to the question box (step away, or test it themselves). Power cuts can't be done there: report them as never run, and hold a change that needs them for the PC that has the test PC.
 - **Windows Sandbox is the last resort**, never a habit: only for something that can't safely run here, on a computer without the test PC. It starts a new Windows each time, so start it once and give it every check.
@@ -31,7 +31,7 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 
 **A builder tests about 10 minutes in all (owner's rule, 2026-12-24)**, then reports: failed first, then never ran, then passed. house-rules adds up an agent's test commands and says when it's past that. Longer only for code that changed and that moves, replaces or deletes files.
 - Pick the checks before starting: the few that would catch a bug in this change. Run each once; only a failed one again, after its fix.
-- **Once per stage:** a builder checks its own piece. The full check runs once, on the combined build.
+- **Once per stage:** a builder checks its own piece. The full check runs once, on the combined build: the test list, below.
 - **Wait for the thing itself** (a log line, a file, a window), never a fixed time: pauses are slow on a quiet PC and fail on a busy one.
 - **At most two app tests at a time on the PC.** Eleven at once all timed out.
 - **Use the project's shared helpers; never write your own start, send, wait and stop.** A project without them that needs a second test script gets one library first: copy FileHub's `tools\tests\lib.ps1` and change the app-specific parts (it does all of the above, and the two-at-a-time turns are shared between projects).
@@ -43,6 +43,32 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - **In a swarm, the full set runs once, on the build with the joint review's fixes in** (owner's change, 2026-12-24; `parallel-work`, 5). While building, a lane may try kill and cancel on its own piece.
 - Safety tests of code that hasn't changed aren't repeated, however important the code is.
 - Put many hands-on checks in one script: each separate look at the test PC costs a minute or more, borrowing and returning it another half.
+
+**How often (owner's yes, 2026-12-24).** Once, unless the outcome depends on the moment:
+
+| Check | Times |
+|---|---|
+| Logic, buttons, menus, windows, real mouse and keyboard | 1 |
+| Full drive, file in use | 1 each |
+| Killed or cancelled mid-work | 1 at each stage |
+| Power cut, only if the code that moves or deletes files changed | 3, at different moments: early, midway, right after it says it's done |
+| Failed, then passes with nothing changed | 3 more in a row (the test list does this by itself) |
+
+## The test list: everything in one go
+
+In Dec 2026 the last stage of a FileHub swarm took 37 to 117 minutes, as the checks went to the test PC one small command at a time (195 commands of 40 seconds, and as long again between them). So a project's checks are a list, and one command runs it.
+
+- **The list is `tools\tests\checks.json`:** per check a name, the files it covers, the command, where it runs (here or the test PC) and what the output must say to pass. The layout is at the top of `Run-Tests.ps1` (next to this file). FileHub's is the model.
+- **Write a check before building what it checks**, with its line in the list. The script it names comes with the code.
+- **Run it once, on the joined and reviewed build**, in the background:
+  ```
+  powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Run-Tests.ps1" -Project "<project folder>"
+  ```
+  It builds once, runs every check that the changes since the last release call for, carries on past failures, runs the checks here beside the ones on the test PC (borrowed once, and a second one when it is free), and reports failed, never ran, passed. `-List` shows what's due without running anything.
+- **Then fix everything it found in one go and run the same command again:** it repeats only what failed, never ran or covers code the fixes touched. Don't run checks from the list one by one in between, except the one a fix is for.
+- **A release is refused** while a due check isn't passed on the code as it is now, or was taken off the list after testing started. `NO CHECK COVERS` names changed files the list doesn't know: add a check, or say in the report that they weren't tested.
+- A check has to fail when something's wrong: exit code 1, or a `pass` pattern that only a good run prints. A script that only prints what it saw isn't a check.
+- **A project without a list** works as before. Start one when a change there needs more than the self-test: move the scripts it has into lines, nothing more.
 
 ## The test PC
 

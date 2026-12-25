@@ -23,7 +23,8 @@ const RUN = /(?:^|[({&|]|\btimeout\s+\S+)\s*(?:\w+=\S+\s+)*["']?[^\s"']*\bdotnet
 const HANDED = /^[\s"'(]*(?:-FilePath\s+)?["']?\$\{?\w+\}?["']?(?=[\s),]|$)/ // a program named by a variable nothing in the text sets
 // a script that is run (by an interpreter, & or . or as the first word), not one that is read or edited
 const SCRIPT = /(?:^|[\n;({&|])[ \t]*(?:(?:timeout\s+\S+\s+)?["']?(?:[^\s"']*\/)?(?:powershell|pwsh|bash|sh|cmd)(?:\.exe)?["']?\s[^|;&\n]*?|[&.][ \t]+|[^;&\n]*?\s-File[\s'",]+|[^;&\n]*?-File[\s'",]+)?(?:["']([^"'\n]+\.(?:ps1|cmd|bat|sh))["']|([^\s"'`;|&()=]+\.(?:ps1|cmd|bat|sh))(?![\w.]))/gi
-const OWN_SCRIPTS = /(^|\/)(publish|join-lanes|check-project|get-swarmplan|new-project)\.ps1$|\/\.claude\/plugins\/|\/node_modules\//i
+const OWN_SCRIPTS = /(^|\/)(publish|join-lanes|check-project|run-tests|get-swarmplan|new-project)\.ps1$|\/\.claude\/plugins\/|\/node_modules\//i
+const TEST_LIST = /run-tests\.ps1\b[^\n;&|]*?-Project[\s:]+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/i // runs what the project's tools/tests/checks.json says
 const HEREDOC = /<<-?\s*(["']?)(\w+)\1([^\n]*)\n([\s\S]*?)\n\s*\2(?=\s|$)/g
 
 const slashes = (s: string) => s.replace(/[`\\]\r?\n\s*/g, ' ').replace(/\\/g, '/').replace(/([^:/])\/{2,}/g, '$1/').replace(/(^|[\s"'=(])\/([a-zA-Z])\//g, '$1$2:/')
@@ -111,6 +112,15 @@ const why = (app: string, modes: string[], agent: boolean) => [
 /** Why a shell command may not run: it starts a test copy of one of the owner's apps without that app's test flag. */
 export async function testLaunch($: EngineInterface, command: string, cwd: string, projects: string, agent: boolean, powershell = false, guest = true): Promise<string | undefined> {
   if (!LAUNCHES.test(command) || (!agent && command.includes(OK))) return undefined
+  const list = command.match(TEST_LIST)
+  if (list && !/\s-(List|Gate)\b/i.test(command)) {
+    const project = slashes(list[1] ?? list[2] ?? list[3])
+    const { checks = [] } = JSON.parse(String(await $.fs.read(`${project}/tools/tests/checks.json`).catch(() => '{}')).replace(/^\uFEFF/, '')) as { checks?: { name: string; run: string | string[] }[] }
+    for (const c of checks) {
+      const no = await testLaunch($, [c.run].flat().join('\n'), project, projects, true, true)
+      if (no) return `The check "${c.name}" in ${project}/tools/tests/checks.json: ${no}`
+    }
+  }
   if (REDEFINED.test(command)) guest = false
   const here = guest && powershell ? await hostPart($, command) : command
   const text = filledIn(slashes(withoutWritten(command)))

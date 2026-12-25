@@ -4,14 +4,35 @@ import type { EngineInterface } from 'claude-code'
 // skills/release/Check-Project.ps1 holds the rules a script can check, for every project, plus the project's own .claude/checks.json.
 // It lives in this plugin rather than in each publish.ps1, so one change reaches every project, old ones included.
 const SKIP = 'project-check:owner-skipped'
+const TESTS_SKIP = 'tests:owner-skipped'
 const TRY_OUT = /publish\.ps1\b[^;&|\n]*\s-Test\b/i // a test build is archived nowhere and released to nobody
 const ELSEWHERE = /([A-Za-z]:[\\/][^"';&|\n]*?)[\\/]publish\.ps1\b/i // publish.ps1 run by its full path: that folder's project
 
 export async function projectGate($: EngineInterface, command: string, dir: string): Promise<{ deny: string } | { context: string } | undefined> {
-  if (TRY_OUT.test(command) || command.includes(SKIP)) return undefined
+  if (TRY_OUT.test(command)) return undefined
+  const project = command.match(ELSEWHERE)?.[1] ?? dir
+  const gates = [command.includes(SKIP) ? undefined : await rulesGate($, project), command.includes(TESTS_SKIP) ? undefined : await testsGate($, project)]
+  const denied = gates.flatMap(g => g && 'deny' in g ? [g.deny] : []), said = gates.flatMap(g => g && 'context' in g ? [g.context] : [])
+  return denied.length ? { deny: denied.join('\n\n') } : said.length ? { context: said.join('\n\n') } : undefined
+}
+
+// The project's test list (tools/tests/checks.json, 0.16.0): every check that the changes since the last release call for has passed on this code.
+async function testsGate($: EngineInterface, project: string): Promise<{ deny: string } | { context: string } | undefined> {
+  const script = `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/skills/pc-testing/Run-Tests.ps1`
+  const r = await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Project', project, '-Gate'], { timeoutMs: 120000 })
+    .catch(err => ({ exitCode: 2, stdout: String(err).slice(0, 200) }))
+  const lines = r.stdout.trim()
+  if (r.exitCode === 0) return lines.includes('NO CHECK COVERS') ? { context: `house-rules: the test list passed. Name in your reply what it doesn't cover:\n${lines}` } : undefined
+  return { deny: [
+    'house-rules stopped this release: the test list has checks that failed or never ran on this code.', lines,
+    `Run the list in the background: ${script} -Project "${project}". It repeats only what's needed. Fix what fails, all in one go, and run it again. Never take a check off the list or make it cover less to get past this. Only if the owner says to release anyway, add \`# ${TESTS_SKIP}\` and name in your reply what never passed.`,
+  ].join('\n') }
+}
+
+async function rulesGate($: EngineInterface, project: string): Promise<{ deny: string } | { context: string } | undefined> {
   const script = `${(await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT}/skills/release/Check-Project.ps1`
   const r = await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-    '-Project', command.match(ELSEWHERE)?.[1] ?? dir], { timeoutMs: 60000 }).catch(err => ({ exitCode: 2, stdout: String(err).slice(0, 200) }))
+    '-Project', project], { timeoutMs: 60000 }).catch(err => ({ exitCode: 2, stdout: String(err).slice(0, 200) }))
   const lines = r.stdout.trim().split('\n')
   if (r.exitCode === 0) {
     const notes = lines.filter(l => l.startsWith('NOTE '))
