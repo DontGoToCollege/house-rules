@@ -14,13 +14,17 @@ The list is <project>\tools\tests\checks.json. It goes public with the project: 
       "checks": [ { "name": "Undo and redo",
                     "covers": ["src/App/Core/History*"],       due when one of these changed (* matches anything, / between folders)
                     "run": "& tools/tests/redo-app.ps1",       PowerShell, from the project's folder; or several commands: ["...", "..."]
-                    "where": "here",                           here: two at a time, or testpc: in this order on a borrowed test PC, or on
-                                                               two when a second is free (so no check may need what an earlier one left)
+                    "where": "here",                           here: two at a time, or testpc: on every test PC this project may have
+                                                               (no check may need what an earlier one left)
                     "pass": "REDO: 0 bad",                     a pattern the output must have, besides exit code 0. Optional
                     "general": true,                           says little about any one file ("does it start"): what only this covers
                                                                is still named as not covered. Optional
-                    "clean": true,                             start on a freshly wiped test PC: for one that counts what's there. Optional
+                    "clean": true,                             freshly wiped test PC before and after it: for one that counts what's there
+                                                               or leaves it changed. Optional
                     "minutes": 15 } ] }                        stopped after this long. Optional
+
+The longest checks start first, going by their last run. A project that tests alone gets every free test PC; when another one waits, it gives
+one back between two checks, until they're shared evenly (TestPC.psm1 decides).
 
 Once each is enough. Only a check that failed and now passes with nothing changed has to pass four times in a row: it may be random.
 A pass counts until a file the check covers changes, or its scripts in tools\tests (also the ones those name).
@@ -84,6 +88,7 @@ function Save-Done {
     Move-Item -LiteralPath "$donePath.new" $donePath -Force
 }
 function Set-Done($check, [string]$status, [string]$why, [int]$seconds) {
+    if ($status -eq 'passed') { $took[$check.name] = $seconds; [IO.File]::WriteAllText($tookPath, ([pscustomobject]$took | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) }
     $done[$check.name] = [pscustomobject]@{ status = $status; why = $why; seconds = $seconds; tree = $tree; run = $check.run; pass = $check.pass; covers = (Get-Covers $check $done[$check.name]) }; Save-Done
 }
 function Say([string]$text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
@@ -107,10 +112,13 @@ function Get-Result($step, [string]$pass) {
     $late = !$step.process.HasExited -and $step.clock.Elapsed.TotalMinutes -gt $step.minutes
     if ($late) { Stop-Step $step } elseif (!$step.process.HasExited) { return }
     [void]$step.process.WaitForExit(5000); $running.Remove($step)
-    $out = "$(Read-Log $step.log)`n$(Read-Log "$($step.log).err")"
+    $err = Read-Log "$($step.log).err"
+    # PowerShell writes its errors as XML when nobody watches: only their text
+    if ($err -match '^#< CLIXML') { $err = [Net.WebUtility]::HtmlDecode((([regex]::Matches($err, '<S S="Error">(.*?)</S>') | ForEach-Object { $_.Groups[1].Value }) -join '')) -replace '_x000D_|_x001B_\[[\d;]*m' -replace '_x000A_', "`n" }
+    $out = "$(Read-Log $step.log)`n$err"
     $code = $step.process.ExitCode
     $why = if ($late) { "stopped after $($step.minutes) minutes" } elseif ($code) { "exit code $code" } elseif ($pass -and $out -notmatch $pass) { "its output has no '$pass'" }
-    [pscustomobject]@{ ok = !$why; why = $why; tail = (($out -split "`r?`n" | Where-Object { $_ -match '\S' -and $_ -notmatch '^#< CLIXML|^<Objs ' } | Select-Object -Last 8) -join "`n") }
+    [pscustomobject]@{ ok = !$why; why = $why; tail = (($out -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 8) -join "`n") }
 }
 function Wait-Step($step) { while (!($r = Get-Result $step '')) { Start-Sleep -Milliseconds 100 }; $r }
 
@@ -169,6 +177,10 @@ try {
     $running = New-Object Collections.ArrayList
     $here = New-Object Collections.Queue; $there = New-Object Collections.Queue
     $times = @{}; $tails = @{}; $said = 0
+    # Longest first, so none is left running alone at the end. One that never ran counts as its time limit.
+    $took = [ordered]@{}; $tookPath = "$work\test-seconds.json"   # kept from release to release
+    if (Test-Path $tookPath) { try { ([IO.File]::ReadAllText($tookPath) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $took[$_.Name] = $_.Value } } catch { } }
+    $todo = @($todo | Sort-Object { -$(if ($took.Contains($_.name)) { $took[$_.name] } elseif ($_.minutes) { 60 * $_.minutes } else { 900 }) })
     foreach ($c in $todo) {
         $was = $done[$c.name]
         $times[$c.name] = if ($was.status -eq 'failed' -and !(Test-Stale $c $was)) { 4 } else { 1 }
@@ -178,19 +190,30 @@ try {
     foreach ($c in $todo) { if ($done[$c.name].status -ne 'failed') { Set-Done $c 'never ran' '' 0 } }
     Say "$($todo.Count) checks to run ($($here.Count) here, $($there.Count) on the test PC), $($due.Count - $todo.Count) already passed."
 
-    # Up to two test PCs, each borrowed under a name of its own: a chat that has one keeps it, and a run that was cut off gets its own back.
-    $module = 'G:', 'C:' | ForEach-Object { "$_\TestPC\TestPC.psm1" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    # Each test PC is borrowed under a name of its own: a chat that has one keeps it, and a run that was cut off gets its own back.
+    $module = $(if ($env:TESTPC_MODULE) { $env:TESTPC_MODULE } else { 'G:', 'C:' | ForEach-Object { "$_\TestPC\TestPC.psm1" } }) | Where-Object { Test-Path $_ } | Select-Object -First 1   # the variable: for the self-check
     $who = (Split-Path $root -Leaf) -replace '\W', '-'
+    $ours = "tests-$who-$('{0:x8}' -f $root.ToLower().GetHashCode())-"   # two folders of the same name don't share
+    $project = (Split-Path $root -Leaf) -replace "'", "''"
     $load = "Import-Module '$module' -WarningAction SilentlyContinue"
-    function Get-Borrow([int]$wait) { "$load; Exit-TestPC; Enter-TestPC '$who test list' -WaitMinutes $wait -ErrorAction Stop" }
-    function New-Pc([int]$n, [int]$wait) { [pscustomobject]@{ owner = "tests-$who-$n"; wait = $wait; step = $null; next = $null; free = $false; used = $false } }
+    function Get-Borrow([int]$wait) { "$load; Exit-TestPC; Enter-TestPC '$who test list' -WaitMinutes $wait -Project '$project' -ErrorAction Stop" }
+    function New-Pc([int]$n, [int]$wait) { [pscustomobject]@{ n = $n; owner = "$ours$n"; wait = $wait; step = $null; doing = ''; next = $null; free = $false; used = $false; dirty = $false } }
     $pcs = @()
     function Skip-There([string]$why) { while ($there.Count) { $c = $there.Dequeue(); if ($done[$c.name].status -ne 'failed') { Set-Done $c 'never ran' $why 0 }; Say "NEVER RAN  $($c.name): $why" } }
     function Start-Check($a) { $c = $a.check; $a.step = Start-Step $c.name $c.run $(if ($c.minutes) { $c.minutes } else { 15 }) $a.pc.owner }
-    function Start-Clean($a) { $a.pc.next = $a; $a.pc.step = Start-Step 'a clean test PC' (Get-Borrow 60) 70 $a.pc.owner }
-    function New-Check($c, $pc) { $a = [pscustomobject]@{ check = $c; pc = $pc; step = $null; passed = 0; seconds = 0 }; if (!$pc) { Start-Check $a } elseif ($c.clean -and $pc.used) { Start-Clean $a } else { $pc.used = $true; Start-Check $a }; $a }
+    function Start-Pc($pc, [string]$doing, [string]$command, [double]$minutes) { $pc.free = $false; $pc.doing = $doing; $pc.step = Start-Step "$doing test PC $($pc.n)" $command $minutes $pc.owner }
+    function Start-Clean($a) { $a.pc.next = $a; Start-Pc $a.pc 'wipe' "$load; Enter-TestPC '$who test list' -WaitMinutes 60 -Project '$project' -ErrorAction Stop" 70 }   # wipes the one it has; a script may have given it back
+    function New-Check($c, $pc) { $a = [pscustomobject]@{ check = $c; pc = $pc; step = $null; passed = 0; seconds = 0 }; if (!$pc) { Start-Check $a } elseif ($pc.dirty -or ($c.clean -and $pc.used)) { Start-Clean $a } else { Start-Check $a }; if ($pc) { $pc.free = $false; $pc.used = $true; $pc.dirty = [bool]$c.clean }; $a }
     # a borrow older than 2 hours counts as forgotten: this one isn't
-    function Update-Borrow { foreach ($lock in Get-ChildItem (Split-Path $module) -Filter in-use*.txt) { if (@(Get-Content $lock.FullName)[1] -in $pcs.owner) { $lock.LastWriteTime = Get-Date } } }
+    function Update-Borrow { foreach ($lock in Get-ChildItem (Split-Path $module) -Filter in-use*.txt) { if (@(Get-Content $lock.FullName -ErrorAction SilentlyContinue)[1] -in $pcs.owner) { try { $lock.LastWriteTime = Get-Date } catch { } } } }
+    function Test-Held($pc) { @(Get-ChildItem (Split-Path $module) -Filter in-use*.txt | Where-Object { @(Get-Content $_.FullName -ErrorAction SilentlyContinue)[1] -eq $pc.owner }).Count -gt 0 }
+    # everything this list still holds, also what a killed run left; none of it is in use: one run per project at a time
+    function Clear-Borrows {
+        foreach ($lock in Get-ChildItem (Split-Path $module) -Filter in-use*.txt) {
+            $owner = @(Get-Content $lock.FullName -ErrorAction SilentlyContinue)[1]
+            if ("$owner".StartsWith($ours)) { $r = Wait-Step (Start-Step "return $($lock.BaseName)" "$load; Exit-TestPC" 5 $owner); if (!$r.ok) { Say "A test PC wasn't given back ($($r.why)): $($r.tail)" } }
+        }
+    }
 
     try {
         if ($todo -and $file.build) {
@@ -202,30 +225,49 @@ try {
         $pcBuild = $null
         if ($there.Count) {
             if (!$module) { Skip-There 'there is no test PC on this computer' }
+            elseif (!(Import-Module $module -PassThru -WarningAction SilentlyContinue).ExportedFunctions['Test-GiveBack']) { Skip-There "$module is old: copy the one in claude-rules\test-pc over it" }
+            else { Clear-Borrows }
+            if (!$there.Count) { }
             elseif ($file.buildTestPC) { $pcBuild = Start-Step 'buildTestPC' $file.buildTestPC 15 }
             else { $pcs = @(New-Pc 1 60) }
         }
-        $active = @()
-        while ($active -or $here.Count -or $there.Count) {
+        $active = @(); $look = [DateTime]::MinValue
+        while ($active -or $here.Count -or $there.Count -or $pcs) {
             if ($pcBuild -and ($r = Get-Result $pcBuild '')) {
                 $pcBuild = $null
                 if ($r.ok) { Say 'buildTestPC done'; $pcs = @(New-Pc 1 60) } else { Skip-There "its build failed ($($r.why)): $($r.tail -replace '\s*\n\s*', ' | ')" }
             }
             foreach ($pc in $pcs) {
-                if ($pc.step) {
+                if ($pc.step -and $pc.doing -eq 'borrow' -and !$there.Count) { Stop-Step $pc.step; $running.Remove($pc.step); $pc.step = $null; $pc.free = $true }   # nothing left to borrow it for
+                elseif ($pc.step) {
                     if (!($r = Get-Result $pc.step '')) { continue }
                     $pc.step = $null; $again = $pc.next; $pc.next = $null
-                    if (!$r.ok) {
+                    if ($pc.doing -eq 'return') { $pcs = @($pcs | Where-Object { $_ -ne $pc }); if (!$r.ok) { Say "Test PC $($pc.n) wasn't given back ($($r.why)): $($r.tail)" } }
+                    elseif (!$r.ok) {
                         $pcs = @($pcs | Where-Object { $_ -ne $pc })
                         $why = "no test PC ($($r.why)): $($r.tail -replace '\s*\n\s*', ' | ')"
                         if ($again) { $active = @($active | Where-Object { $_ -ne $again }); Set-Done $again.check 'never ran' $why $again.seconds; Say "NEVER RAN  $($again.check.name): $why" }
-                        if (!$pcs) { Skip-There $why }
+                        $look = [DateTime]::UtcNow.AddSeconds(60)
+                        if ($pc.wait -and !$pcs) { Skip-There $why }   # an extra one that someone else was quicker for is no loss
                     }
                     elseif ($again) { Start-Check $again }
-                    else { $pc.free = $true; if ($pcs.Count -eq 1 -and $pc.wait -and $there.Count -gt 2) { $pc.wait = 0; $pcs += New-Pc 2 0 } }   # a second one only if it's free right now
+                    else { $pc.free = $true }
                 }
-                elseif ($pc.free) { if ($there.Count) { $pc.free = $false; Update-Borrow; $active += New-Check $there.Dequeue() $pc } }
-                elseif (!($active | Where-Object { $_.pc -eq $pc })) { $pc.step = Start-Step "borrow test PC $($pc.owner[-1])" (Get-Borrow $pc.wait) 70 $pc.owner }
+                elseif ($pc.free) {
+                    # Between two checks: nothing left for it, or another project waits and has fewer. The last one stays while there's work.
+                    $giving = @($pcs | Where-Object doing -eq 'return').Count
+                    if (!$there.Count -or ($pcs.Count -gt 1 -and !$giving -and (Test-GiveBack $project))) { if ($there.Count) { Say 'gives a test PC to another project' }; Start-Pc $pc 'return' "$load; Exit-TestPC" 5 }
+                    elseif (!(Test-Held $pc)) { $pc.free = $false; $pc.used = $false; $pc.dirty = $false }   # a script gave it back by itself
+                    else { Update-Borrow; $active += New-Check $there.Dequeue() $pc }
+                }
+                elseif (!($active | Where-Object { $_.pc -eq $pc })) { if ($there.Count) { Start-Pc $pc 'borrow' (Get-Borrow $pc.wait) 70 } else { $pc.free = $true } }
+            }
+            if ($there.Count -and !$pcBuild) {
+                if (!$pcs) { $pcs = @(New-Pc 1 60) }
+                elseif ([DateTime]::UtcNow -gt $look -and !@($pcs | Where-Object { $_.free -or $_.doing -eq 'return' -or ($_.doing -eq 'borrow' -and $_.step) }).Count) {
+                    $look = [DateTime]::UtcNow.AddSeconds(10)
+                    if ($(try { Test-TestPCFree $project } catch { $false })) { $pcs += New-Pc $(1..9 | Where-Object { $_ -notin $pcs.n } | Select-Object -First 1) 0 }
+                }
             }
             while ($here.Count -and @($active | Where-Object { !$_.pc }).Count -lt 2) { $active += New-Check $here.Dequeue() $null }
             foreach ($a in $active | Where-Object step) {
@@ -241,8 +283,8 @@ try {
                 $active = @($active | Where-Object { $_ -ne $a })
                 if ($r.ok) { Set-Done $c 'passed' $(if ($a.passed -gt 1) { "it failed once before with nothing changed, then passed $($a.passed) times" }) $a.seconds; Say "PASSED  $($c.name) ($($a.seconds) s)" }
                 else { $tails[$c.name] = $r.tail; $why = if ($a.passed) { "$($r.why), after $($a.passed) passes: it fails now and then" } else { $r.why }; Set-Done $c 'failed' $why $a.seconds; Say "FAILED  $($c.name) ($($a.seconds) s): $why" }
-                # a failure can leave the test PC in any state: the next check gets a clean one (borrowed again above)
-                if ($a.pc) { $a.pc.free = $r.ok -or !$there.Count; if (!$a.pc.free) { $a.pc.wait = 60; $a.pc.used = $false } }
+                # a failure can leave the test PC in any state: the next check gets a clean one
+                if ($a.pc) { $a.pc.free = $true; if (!$r.ok) { $a.pc.dirty = $true } }
             }
             if ($clock.Elapsed.TotalMinutes -ge $said + 2) { $said = [int]$clock.Elapsed.TotalMinutes; if ($pcs) { Update-Borrow }; Say "... $said min, running: $(@($running | ForEach-Object name) -join ', ')" }
             Start-Sleep -Milliseconds 200
@@ -251,7 +293,7 @@ try {
     finally {
         foreach ($s in @($running)) { Stop-Step $s }
         $running.Clear()
-        if ($module -and $there -and @($todo | Where-Object where -eq 'testpc')) { foreach ($n in 1, 2) { $r = Wait-Step (Start-Step "give test PC $n back" "$load; Exit-TestPC" 5 "tests-$who-$n"); if (!$r.ok) { Say "A test PC wasn't given back ($($r.why)): $($r.tail)" } } }
+        if ($module) { Clear-Borrows }
         $env:CLAUDE_CODE_SESSION_ID = $session; $turn.ReleaseMutex()
     }
 

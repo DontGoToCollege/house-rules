@@ -64,7 +64,7 @@ In Dec 2026 the last stage of a FileHub swarm took 37 to 117 minutes, as the che
   ```
   powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Run-Tests.ps1" -Project "<project folder>"
   ```
-  It builds once, runs every check that the changes since the last release call for, carries on past failures, runs the checks here beside the ones on the test PC (borrowed once, and a second one when it is free), and reports failed, never ran, passed. `-List` shows what's due without running anything.
+  It builds once, runs every check that the changes since the last release call for, carries on past failures, runs the checks here beside the ones on the test PC (as many as this project may have, the longest checks first), and reports failed, never ran, passed. `-List` shows what's due without running anything.
 - **Then fix everything it found in one go and run the same command again:** it repeats only what failed, never ran or covers code the fixes touched. Don't run checks from the list one by one in between, except the one a fix is for.
 - **A release is refused** while a due check isn't passed on the code as it is now, or was taken off the list after testing started. `NO CHECK COVERS` names changed files the list doesn't know: add a check, or say in the report that they weren't tested.
 - A check has to fail when something's wrong: exit code 1, or a `pass` pattern that only a good run prints. A script that only prints what it saw isn't a check.
@@ -74,7 +74,9 @@ In Dec 2026 the last stage of a FileHub swarm took 37 to 117 minutes, as the che
 
 A Windows 11 PC inside this one, driven from outside through its virtual mouse, keyboard and screen: nothing reaches the owner's input, focus or clipboard. It needs an administrator shell (Claude's already is one on the owner's PC).
 
-A computer can have several (`C:\TestPC` has three), so several chats test at once. `Enter-TestPC` borrows a free one; every other command then goes to the one this chat borrowed.
+A computer can have several (`C:\TestPC` has three). `Enter-TestPC` borrows a free one; every other command then goes to the one this chat borrowed.
+
+**Sharing (owner's rule, 2026-12-26):** a project that tests alone may have them all, several split them evenly. Only the test list takes more than one; a chat driving a test PC by hand gets one, and gives it back as soon as it isn't testing: it can't be shared out while it's held. The rest is automatic (`TestPC.psm1`), counted per project by who is asking now; on a PC that's short of memory or at full load a list gets no extra ones.
 
 ```powershell
 Import-Module G:\TestPC\TestPC.psm1          # or C:\TestPC, whichever this computer has
@@ -90,7 +92,7 @@ Exit-TestPC                                # always, also after a failure: wipes
 
 - **Always `Exit-TestPC` when done**, in a `finally` when it's one script. Everything inside is thrown away, so copy out what matters first (`Invoke-TestPC { Get-Content ... }`). A borrow older than 2 hours counts as forgotten.
 - **Waiting:** a fourth borrow, or one more than the free memory allows, waits up to `-WaitMinutes` (60). Run the script in the background so the command's time limit doesn't cut the wait.
-- A script never names the VM: `Get-TestVM` gives the borrowed one (`Start-VM (Get-TestVM)`). A chat with two borrowed at once sets `$env:TESTPC_VM` in each command to say which. No `Get-TestVM`? That computer's `TestPC.psm1` is old: copy the one in `claude-rules\test-pc` over it.
+- A script never names the VM: `Get-TestVM` gives the borrowed one (`Start-VM (Get-TestVM)`).. No `Get-TestVM`? That computer's `TestPC.psm1` is old: copy the one in `claude-rules\test-pc` over it.
 - `Invoke-TestPC` runs behind the desktop: it can read files and processes but not see windows. For UI Automation, run the script with `Start-TestApp powershell.exe '-File C:\Test\check.ps1'`, write to a file, then read the file.
 - Check through text first here too; a picture only when how it looks is the question.
 - It has no .NET or other extras installed, on purpose: an app that won't start there won't start on a stranger's PC either.

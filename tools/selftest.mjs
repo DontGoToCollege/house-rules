@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'holes'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -302,7 +302,7 @@ try {
   rmSync(`${top}/.git/claude-work/chat2.json`); git(top, 'checkout', '-q', '--', 'app.cs')
 
   }
-  if (['projects', 'list', 'holes'].includes(only)) {
+  if (['projects', 'list', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
   // --- the project check: a second project, released once with one file already too big ---
   const rules = `${home}/Music/Claude/Projects/Rules`
   const lines = n => 'x\n'.repeat(n)
@@ -337,6 +337,11 @@ try {
   ]
   for (const [name, want] of named) check(`the check stops ${name}`, want.test(wrong.deny ?? ''), wrong)
   check('and names nothing else', wrong.deny?.split('\nFIX ').length === named.length + 1, wrong)
+  rmSync(`${rules}/.claude/checks.json`)
+  const titled = (use, line) => { put(`${rules}/src/App.csproj`, `<Project><${use}>true</${use}></Project>`); put(`${rules}/src/A.cs`, line); return !/no window title/.test(execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `& "${plugin}/skills/release/Check-Project.ps1" -Project "${rules}"; exit 0`], { encoding: 'utf8' })) }
+  check('a WinForms window may set its title with Text', titled('UseWindowsForms', '  this.Text = $"Sample {Version}";\n'))
+  check("a label's text is not a title", !titled('UseWindowsForms', '  label.Text = $"{Version}";\n  Text = Version,\n'))
+  check('nor is Text in a WPF app', !titled('UseWPF', '  Text = $"Sample {Version}";\n'))
   git(rules, 'checkout', '-q', '--', '.')
   for (const f of ['src/New.cs', 'src/A.cs', 'CLAUDE.md']) rmSync(`${rules}/${f}`)
   put(`${rules}/.claude/checks.json`, '{ not json')
@@ -349,7 +354,7 @@ try {
   check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
   }
   // --- the test list: one run, only what the changes call for, and no release before it passed ---
-  if (only === 'list' || only === 'holes') {
+  if (['list', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
   put(`${rules}/README.md`, 'x\n')
   const listOf = (...checks) => put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: "Add-Content built.log 'once'", checks }))
   const one = (name, run, covers = ['src/A*'], more = {}) => ({ name, covers, run: `Add-Content "ran.$PID.log" '${name}'; ${run}`, where: 'here', ...more })
@@ -388,6 +393,58 @@ try {
   const unbuilt = tests(); check('a failed build runs nothing', unbuilt.code === 1 && ran() === '' && unbuilt.text.includes('nothing ran'), unbuilt)
   put(`${rules}/tools/tests/checks.json`, '{ not json'); check('a list that cannot be read stops the release', (await publish()).deny?.includes("couldn't be used"))
   rmSync(`${rules}/tools`, { recursive: true })
+  }
+  if (only.startsWith('pcs')) {
+  // --- the list on pretend test PCs: a module that only keeps lock files, and hands one to another project when want.txt says it waits ---
+  const lab = `${home}/lab`, files = re => readdirSync(lab).filter(f => re.test(f)).sort(), said = re => files(re).map(f => readFileSync(`${lab}/${f}`, 'utf8').trim())
+  put(`${lab}/TestPC.psm1`, String.raw`function Mine { @(Get-ChildItem $PSScriptRoot -Filter in-use*.txt | Where-Object { @(Get-Content $_.FullName)[1] -eq $env:CLAUDE_CODE_SESSION_ID }) }
+function Note([string]$t) { [IO.File]::WriteAllText("$PSScriptRoot\ev-$([DateTime]::UtcNow.Ticks)-$PID.txt", $t) }
+function Reset-MyTestPC { if (Test-Path "$PSScriptRoot\nowipe.txt") { throw 'cannot wipe' }; Note 'wiped' }
+function Enter-TestPC([string]$Who, [double]$WaitMinutes = 60, [string]$Project) {
+  if (Mine) { return Reset-MyTestPC }
+  $until = (Get-Date).AddMinutes($WaitMinutes)
+  while ($true) {
+    foreach ($n in 1..[int](Get-Content "$PSScriptRoot\total.txt")) { try { $f = [IO.File]::Open("$PSScriptRoot\in-use$n.txt", 'CreateNew'); $b = [Text.Encoding]::UTF8.GetBytes((($Who, $env:CLAUDE_CODE_SESSION_ID, $Project) -join [Environment]::NewLine)); $f.Write($b, 0, $b.Length); $f.Close(); return } catch [IO.IOException] { } }
+    if ((Get-Date) -ge $until) { throw 'none free' }; Start-Sleep -Milliseconds 200
+  }
+}
+function Exit-TestPC { foreach ($f in Mine) { if (Test-Path "$PSScriptRoot\want.txt") { Remove-Item "$PSScriptRoot\want.txt"; [IO.File]::WriteAllText($f.FullName, (('Other', 'other', 'Other') -join [Environment]::NewLine)) } else { Remove-Item $f.FullName } } }
+function Test-TestPCFree([string]$Project) { !(Test-Path "$PSScriptRoot\want.txt") -and @(Get-ChildItem $PSScriptRoot -Filter in-use*.txt).Count -lt [int](Get-Content "$PSScriptRoot\total.txt") }
+function Test-GiveBack([string]$Project) { (Test-Path "$PSScriptRoot\want.txt") -and @(Get-ChildItem $PSScriptRoot -Filter in-use*.txt).Count -gt 1 }
+Export-ModuleMember -Function Reset-MyTestPC, Enter-TestPC, Exit-TestPC, Test-TestPCFree, Test-GiveBack`)
+  process.env.TESTPC_MODULE = `${lab}/TestPC.psm1`
+  let round = 0
+  const go = (total, ...checks) => {
+    for (const f of files(/^(ev|in-use|want|nowipe)/)) rmSync(`${lab}/${f}`); rmSync(`${rules}/.git/claude-work/tests-done.json`, { force: true }); put(`${lab}/total.txt`, String(total)); put(`${rules}/src/A.cs`, `round ${++round}\n`); listOf(...checks.map(c => ({ ...c, where: 'testpc' })))
+    return tests()
+  }
+  const pc = (name, seconds, more = {}, then = '') => ({ name, covers: ['src/A*'], run: `[IO.File]::WriteAllText("${lab}/ev-$([DateTime]::UtcNow.Ticks)-$PID.txt", "${name} on $env:CLAUDE_CODE_SESSION_ID"); ${then}; Start-Sleep ${seconds}`, ...more })
+  if (only === 'pcs') {
+  const many = [pc('one', 4), pc('two', 4), pc('three', 4), pc('four', 1), pc('long', 9)]
+  const alone = go(3, ...many)
+  check('a project alone gets every test PC', alone.code === 0 && new Set(said(/^ev/).map(t => t.split(' on ')[1])).size === 3, [alone, said(/^ev/)])
+  check('and gives them all back', !files(/^in-use/).length, files(/^in-use/))
+  const sorted = go(1, ...many); check('the longest starts first, by the last run', sorted.code === 0 && said(/^ev/)[0]?.startsWith('long') && said(/^ev/).at(-1).startsWith('four'), [sorted, said(/^ev/)])
+  const shared = go(3, pc('one', 4), pc('two', 4), pc('three', 4), pc('four', 3), pc('five', 3), pc('six', 3), pc('long', 6, { minutes: 2 }, `while (@(Get-ChildItem "${lab}" -Filter in-use*.txt).Count -lt 3) { Start-Sleep -Milliseconds 100 }; Set-Content "${lab}/want.txt" x`))
+  check('another project that waits gets one, between two checks', shared.code === 0 && shared.text.split('gives a test PC to another project').length === 2 && said(/^in-use/).length === 1 && said(/^in-use/)[0].startsWith('Other'), [shared, said(/^in-use/)])
+  } else {
+  const wiped = go(1, pc('counts', 3, { clean: true, minutes: 9 }), pc('one', 1, { minutes: 2 }), pc('two', 1, { minutes: 2 }))
+  check('a check that wants it clean leaves it wiped for the next one, and only then', wiped.code === 0 && /^counts,wiped,(one,two|two,one)$/.test(said(/^ev/).map(t => t.split(' ')[0]).join()), said(/^ev/))
+  const broke = go(1, pc('bad', 2, { minutes: 9 }, 'throw "no"'), pc('one', 1, { minutes: 2 }))
+  check('after a failure too, and the report says why', broke.code === 1 && /FAILED  bad: exit code 1\r?\n    no/.test(broke.text) && said(/^ev/).map(t => t.split(' ')[0]).join() === 'bad,wiped,one', [broke, said(/^ev/)])
+  const self = go(1, pc('borrows', 1, { minutes: 9 }, `Import-Module "${lab}/TestPC.psm1"; Enter-TestPC me; Exit-TestPC`), pc('one', 1))
+  check('a script that borrows and returns by itself breaks nothing', self.code === 0 && !files(/^in-use/).length, [self, files(/^in-use/)])
+  // it fails, then passes with nothing changed: four tries, each on a clean one, though the script gives its own back
+  const moody = pc('moody', 0, {}, `Import-Module "${lab}/TestPC.psm1"; Enter-TestPC me; Exit-TestPC; if (!(Test-Path "${lab}/calm.txt")) { throw "moody" }`)
+  go(1, moody); put(`${lab}/calm.txt`, 'x'); const four = tests()
+  check('and it can still be tried four times', four.code === 0 && four.text.includes('then passed 4 times') && !files(/^in-use/).length, four)
+  go(3, pc('one', 0)); const owner = said(/^ev/)[0].split(' on ')[1]; put(`${rules}/src/A.cs`, 'again\n')
+  for (const n of [2, 3]) put(`${lab}/in-use${n}.txt`, `old\n${owner.slice(0, -1)}${n}\nRules`); tests()
+  check('what a killed run left borrowed is given back', !files(/^in-use/).length, files(/^in-use/))
+  go(1, pc('counts', 0, { clean: true, minutes: 9 }, `Set-Content "${lab}/nowipe.txt" x`), pc('one', 0, { minutes: 2 })); const dirty = tests('-Gate')
+  check('nothing passes on one that could not be wiped, and it is given back', /NOT PASSED  one.*cannot wipe/.test(dirty.text) && !files(/^in-use/).length, [dirty, files(/^in-use/)])
+  }
+  delete process.env.TESTPC_MODULE
   }
   if (only === 'holes') {
   // --- ways round the list, each found open once ---

@@ -99,7 +99,10 @@ try {
 
     # Owner's rule (2026-12-26): an app shows its version by its name, top left. The window title is what a script can see.
     $apps = @($files -match '\.csproj$' | Where-Object { -not (Test-Like $_ @($own.ignore)) -and [IO.File]::ReadAllText("$root/$_") -match '<Use(WPF|WindowsForms)>\s*true' })
-    if ($apps -and -not $own.noTitle -and -not ($files -match '\.(cs|xaml)$' | Where-Object { -not (Test-Like $_ @($own.ignore)) -and [IO.File]::ReadAllText("$root/$_") -match '\bTitle\s*=[^;\r\n]*(Version|\bver\.)' })) {
+    $title = '\bTitle\s*=[^;\r\n]*(Version|\bver\.)'
+    # a WinForms window sets its own Text; a label's (label.Text = ..., or one in an initializer, ending in a comma) isn't a title
+    if ($apps | Where-Object { [IO.File]::ReadAllText("$root/$_") -match '<UseWindowsForms>\s*true' }) { $title += '|(?m)^\s*(this\.)?Text\s*=[^;\r\n]*(Version|\bver\.)[^;\r\n]*;' }
+    if ($apps -and -not $own.noTitle -and -not ($files -match '\.(cs|xaml)$' | Where-Object { -not (Test-Like $_ @($own.ignore)) -and [IO.File]::ReadAllText("$root/$_") -match $title })) {
         Add-Fix "$($apps[0]): no window title has the version. Make it `"Name 1.2.3`", top left (an app with no window of its own says why: `"noTitle`" in .claude\checks.json)."
     }
 
