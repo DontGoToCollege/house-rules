@@ -324,7 +324,7 @@ try {
   check('and of nothing else', told.split('\nNOTE ').length === 4, fine) // those two and Big.cs
   // everything wrong at once (each check takes over a second): every line named, and nothing else
   put(`${rules}/src/Big.cs`, lines(901)); put(`${rules}/src/New.cs`, lines(801)); put(`${rules}/CLAUDE.md`, 'x'.repeat(11000))
-  put(`${rules}/src/App.csproj`, '<Project />'); put(`${rules}/src/A.cs`, 'fine\nBad.Call()\n'); rmSync(`${rules}/LICENSE`)
+  put(`${rules}/src/App.csproj`, '<Project><UseWPF>true</UseWPF></Project>'); put(`${rules}/src/A.cs`, 'fine\nBad.Call()\n'); rmSync(`${rules}/LICENSE`)
   const own = (find, where) => ({ find, in: [where], except: ['*/Big.cs'], why: `because ${find}` })
   put(`${rules}/.claude/checks.json`, JSON.stringify({ rules: [own('Bad\\.Call', 'src/*.cs'), own('x', 'src/Big.cs'), own('Fine', 'src/A.cs')] }))
   const wrong = await publish()
@@ -332,6 +332,7 @@ try {
     ['a big file that grew', /Big\.cs is 901 lines.*up from 900 at v1\.0\.0/], ['a new file over the limit', /New\.cs is 801 lines/],
     ['a CLAUDE.md over 10 KB', /CLAUDE\.md is 11000 bytes/], ['a missing LICENSE', /no LICENSE/],
     ['warnings let through', /lets compiler warnings through/], ['null checks off', /null checks off/],
+    ['a window title without the version', /no window title has the version/],
     ['a broken rule of its own', /src\/A\.cs:2 breaks a rule of this project: because Bad/], ['a rule that checks nothing any more', /checks nothing: because x/],
   ]
   for (const [name, want] of named) check(`the check stops ${name}`, want.test(wrong.deny ?? ''), wrong)

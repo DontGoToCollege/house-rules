@@ -8,6 +8,7 @@ A C# class spread over many files, or an area note (docs\notes), that gets too b
 A project's own rules go in its .claude\checks.json (all paths with /, * matches anything):
 
     { "ignore": ["source/*"],                                    code that isn't ours: not measured
+      "noTitle": "tray icon only",                               a Windows app with no window title to carry the version
       "rules": [ { "find": "StatusChanged \\+=",                 regex no line may match
                    "in": ["src/*.cs"], "except": ["*/IndexingStatus.cs"],
                    "why": "Subscribe through IndexingStatus.cs, so every screen shows the same passes." } ] } #>
@@ -94,6 +95,12 @@ try {
         $text = [IO.File]::ReadAllText("$root/$f") + $props
         if ($text -notmatch '<TreatWarningsAsErrors>\s*true' -and $publish -notmatch 'warnaserror|: warning ') { Add-Fix "$f lets compiler warnings through. Add <TreatWarningsAsErrors>true</TreatWarningsAsErrors> and fix what it finds." }
         if ($text -notmatch '<Nullable>\s*enable') { Add-Fix "$f has null checks off. Add <Nullable>enable</Nullable> and fix what it finds." }
+    }
+
+    # Owner's rule (2026-12-26): an app shows its version by its name, top left. The window title is what a script can see.
+    $apps = @($files -match '\.csproj$' | Where-Object { -not (Test-Like $_ @($own.ignore)) -and [IO.File]::ReadAllText("$root/$_") -match '<Use(WPF|WindowsForms)>\s*true' })
+    if ($apps -and -not $own.noTitle -and -not ($files -match '\.(cs|xaml)$' | Where-Object { -not (Test-Like $_ @($own.ignore)) -and [IO.File]::ReadAllText("$root/$_") -match '\bTitle\s*=[^;\r\n]*(Version|\bver\.)' })) {
+        Add-Fix "$($apps[0]): no window title has the version. Make it `"Name 1.2.3`", top left (an app with no window of its own says why: `"noTitle`" in .claude\checks.json)."
     }
 
     # An app that changes the owner's Windows needs a test mode, or a test copy does it for real (FileHub, 2026-12-22)
