@@ -22,10 +22,10 @@ async function testsGate($: EngineInterface, project: string): Promise<{ deny: s
   const r = await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Project', project, '-Gate'], { timeoutMs: 120000 })
     .catch(err => ({ exitCode: 2, stdout: String(err).slice(0, 200) }))
   const lines = r.stdout.trim()
-  if (r.exitCode === 0) return lines.includes('NO CHECK COVERS') ? { context: `house-rules: the test list passed. Name in your reply what it doesn't cover:\n${lines}` } : undefined
+  if (r.exitCode === 0) return /NO CHECK COVERS|KNOWN ISSUE/.test(lines) ? { context: `house-rules: the test list lets this release through. Name in your reply what it doesn't cover, and each known issue there and in the changelog:\n${lines}` } : undefined
   return { deny: [
     'house-rules stopped this release: the test list has checks that failed or never ran on this code.', lines,
-    `Run the list in the background: ${script} -Project "${project}". It repeats only what's needed. Fix what fails, all in one go, and run it again. Never take a check off the list or make it cover less to get past this. Only if the owner says to release anyway, add \`# ${TESTS_SKIP}\` and name in your reply what never passed.`,
+    `Run the list in the background: ${script} -Project "${project}". It repeats only what's needed. Fix what fails, all in one go, and run it again. Never take a check off the list, make it cover less or call it canWait to get past this. Only if the owner says to release anyway, add \`# ${TESTS_SKIP}\` and name in your reply what never passed.`,
   ].join('\n') }
 }
 

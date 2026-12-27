@@ -2,14 +2,16 @@
 //     node tools/selftest.mjs [part]   prints what failed; exit code 1 if anything did. publish.ps1 runs it before a release.
 // Its parts (PARTS) don't depend on each other: without one named they all run at once, each with a throwaway project of its own.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
+import { testsIn } from '../hooks/test-time.ts'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -106,8 +108,22 @@ try {
   check('nine minutes of tests are fine', !(await tested(9, test)).includes(over))
   check('building does not count', !(await tested(9, { ...test, command: 'dotnet build' })).includes(over))
   check('past ten it is told', (await tested(2, test)).includes('taken 11 minutes'))
-  check('not on every command after that', !(await tested(1, test)).includes(over))
-  check('again five minutes on', (await tested(5, test)).includes('taken 17 minutes'))
+  check('and the next test is refused', (await tested(1, test)).includes('"deny"'))
+  check('not reading, committing or closing one', !(await tested(1, { ...test, command: 'cat x/tools/tests/redo-app.ps1; git commit -m "x --test"; ./App.exe --test --exit' })).includes('"deny"'))
+  check('nor the safety set for files', !(await tested(1, { ...test, command: `${test.command} # tests:files-at-risk` })).includes('"deny"'))
+  const turn = (text, agentId = 'plainAgent') => hooks['turn.start']($, { agentId, text }, async e => e)
+  await turn('[SYSTEM NOTIFICATION - NOT USER INPUT] a command ended'); check('a notice is not new work', (await tested(1, test)).includes('"deny"'))
+  await turn('now fix the two that failed'); check('the chat sending it on is', !(await tested(1, test)).includes('"deny"'))
+  const fails = async (n, output, e = {}) => { for (let i = 0; i < n; i++) await call({ tool: 'PowerShell', ...test, ...e }, async () => ({ result: output })) }
+  await fails(2, 'ok 1\nREDO: 2 bad'); check('two failures may be mended', !(await tested(0, test)).includes('"deny"'))
+  await fails(3, 'ok 1\nREDO: 2 bad'); const third = await tested(0, test); check('three are the end of that script', third.includes('has failed 3 times'), third)
+  check('but not of another', !(await tested(0, { ...test, command: 'powershell -File x/tools/tests/crop-app.ps1' })).includes('"deny"'))
+  const later = `${home}/later.output`; put(later, 'busy\n')
+  await call({ tool: 'PowerShell', agentId: 'patient', command: test.command, run_in_background: true }, async () => ({ result: `Output is being written to: ${later}. You will` }))
+  clock += 11 * 60_000; check('a test in the background counts too', (await tested(0, { ...test, agentId: 'patient' })).includes('taken 11 minutes'))
+  clock += 60 * 60_000; put(later, 'REDO: 0 bad\n[exited with code 0]\n'); utimesSync(later, new Date(), new Date(Date.now() - 66 * 60_000)); check('only until it ended', !(await tested(0, { ...test, agentId: 'patient' })).includes('"deny"'))
+  for (const [command, want] of [['& "C:/a b/tools/tests/redo-app.ps1" -Only x', 'redo-app.ps1'], ['cd x; bash tools/tests/zip-ui.sh', 'zip-ui.sh'], ["cat > tools/tests/a.ps1 <<'E'\n& tools/tests/b.ps1 --test\nE", undefined], ['sed -i s/x/y/ tools/tests/a.ps1', undefined], ['cut -c1-90 tools/tests/a.ps1', undefined], ['tools/tests/a.ps1 -Only x', 'a.ps1'], ['powershell -File C:/t/scratchpad/try.ps1', 'try.ps1'], ['& "$sp\\wait.ps1" $sp', 'wait.ps1'], ['Start-Process a.exe "--test --tray"', '']])
+    { const got = testsIn(command); check(`reads as a test: ${command.slice(0, 40)}`, got.runs === (want !== undefined) && (got.scripts[0] ?? '') === (want ?? ''), got) }
   check('a test script of its own counts too', (await tested(11, { agentId: 'other', command: 'powershell -File C:/x/scratchpad/try.ps1' })).includes(over))
   check('the chat itself is not counted', !(await tested(30, { command: test.command })).includes(over))
 
@@ -302,7 +318,7 @@ try {
   rmSync(`${top}/.git/claude-work/chat2.json`); git(top, 'checkout', '-q', '--', 'app.cs')
 
   }
-  if (['projects', 'list', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
+  if (['projects', 'list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
   // --- the project check: a second project, released once with one file already too big ---
   const rules = `${home}/Music/Claude/Projects/Rules`
   const lines = n => 'x\n'.repeat(n)
@@ -354,9 +370,12 @@ try {
   check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
   }
   // --- the test list: one run, only what the changes call for, and no release before it passed ---
-  if (['list', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
+  if (['list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
   put(`${rules}/README.md`, 'x\n')
-  const listOf = (...checks) => put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: "Add-Content built.log 'once'", checks }))
+  const rawList = (...checks) => put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: "Add-Content built.log 'once'", checks }))
+  // the other parts aren't about proofs: theirs are written here, as the runner would
+  const text = c => { const p = `${rules}/tools/tests`, run = [c.run].flat().join(' '); return `${run}|${c.pass ?? ''}|${c.bad ?? ''}` + (existsSync(p) ? readdirSync(p).filter(f => f.endsWith('.ps1') && run.includes(f)).sort().map(f => readFileSync(`${p}/${f}`, 'utf8')).join('') : '') }
+  const listOf = (...checks) => { rawList(...checks); put(`${rules}/.git/claude-work/tests-proven.json`, JSON.stringify(Object.fromEntries(checks.map(c => [c.name, { print: createHash('sha256').update(text(c)).digest('hex').toUpperCase(), tries: 0 }])))) }
   const one = (name, run, covers = ['src/A*'], more = {}) => ({ name, covers, run: `Add-Content "ran.$PID.log" '${name}'; ${run}`, where: 'here', ...more })
   const tests = (...a) => { const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/pc-testing/Run-Tests.ps1`, '-Project', rules, ...a], { encoding: 'utf8' }); return { code: r.status, text: r.stdout + r.stderr } }
   // each check writes a file of its own: two adding to one at the same moment lose a line
@@ -393,6 +412,60 @@ try {
   const unbuilt = tests(); check('a failed build runs nothing', unbuilt.code === 1 && ran() === '' && unbuilt.text.includes('nothing ran'), unbuilt)
   put(`${rules}/tools/tests/checks.json`, '{ not json'); check('a list that cannot be read stops the release', (await publish()).deny?.includes("couldn't be used"))
   rmSync(`${rules}/tools`, { recursive: true })
+  }
+  if (['proof', 'known', 'copy'].includes(only)) {
+  // --- a check is proven before it counts: it passes now and fails on the last release, or on its "bad" ---
+  const all = name => new RegExp(`^${name}`, 'm'), gate = () => tests('-Gate')
+  put(`${rules}/src/A.cs`, 'two\n'); put(`${rules}/src/B.cs`, 'two\n')
+  const sees = one('sees', "if ((Get-Content src/A.cs) -ne 'two') { 'old: 1 bad'; exit 1 }; 'new: 0 bad'", ['src/A*'], { pass: '0 bad' })
+  const blind = one('blind', "'0 bad'", ['src/A*']), wrong = one('wrong', 'exit 4', ['src/A*']), lost = one('lost', "'CANNOT TEST: no drive N:'; exit 1", ['src/A*'])
+  const app = one('starts', "'x'", ['src/*'], { general: true }), aimed = one('aimed', "'0 bad'", ['src/B*'], { bad: "'1 bad'; exit 1" })
+  if (only === 'proof') {
+  rawList(sees, blind, wrong, lost, app, aimed)
+  const early = tests(); check('an unproven check stops the run before it starts', early.code === 1 && early.text.includes('Nothing ran: 5 check(s)') && !ran(), early)
+  const tried = tests('-Prove')
+  check('one that fails on the last release is proven', all('PROVEN  sees: it passes now and fails on v1.0.1').test(tried.text) && tried.text.includes('old: 1 bad'), tried)
+  check('one that passes there too is not', tried.code === 1 && all('NOT PROVEN  blind: it passes on v1.0.1 too').test(tried.text), tried)
+  check('nor one that fails now', all('NOT PROVEN  wrong: on the code as it is it fails: exit code 4').test(tried.text), tried)
+  check("one that couldn't test says why", all("NOT PROVEN  lost: on the code as it is it couldn't test: no drive N:").test(tried.text), tried)
+  check('a "bad" of its own will do', all('PROVEN  aimed: it passes now and fails on its "bad"').test(tried.text), tried)
+  check('the copy of the last release is gone', git(rules, 'worktree', 'list').split('\n').length === 1, git(rules, 'worktree', 'list')); ran()
+  check('what is proven is not tried again', !tests('-Prove', '-Only', 'sees').text.includes('PROVEN') && !ran())
+  tests('-Prove', '-Only', 'blind'); tests('-Prove', '-Only', 'blind'); ran()
+  const tired = tests('-Prove', '-Only', 'blind'); check('three failed tries are the end of it', tired.code === 1 && tired.text.includes('three tries failed') && !ran(), tired)
+  check('until the chat hands it out again', tests('-Prove', '-Only', 'blind', '-Retry').text.includes('it passes on v1.0.1 too') && ran() !== '')
+  rawList(sees, app, aimed); check('proven ones run', tests().code === 0 && gate().code === 0, gate()); ran()
+  }
+  if (only === 'known') {
+  // --- a failure that can wait, and a run that could not test ---
+  const nice = { canWait: true }
+  const slow = one('slow', "'too slow'; exit 1", ['src/A*'], nice), worse = one('worse', "if ((Get-Content src/A.cs) -eq 'two') { exit 1 }", ['src/A*'], nice)
+  const must = one('must', 'exit 1', ['src/A*']), away = one('away', "'CANNOT TEST: no test PC'", ['src/A*'])
+  listOf(sees, app, aimed, slow, worse, must, away)
+  const one1 = tests(); ran()
+  check('no worse than the last release: a known issue at once', all('KNOWN ISSUE  slow: failed: exit code 1. It can ship: v1.0.1 fails it too').test(one1.text), one1)
+  check('worse than it: still a failure, and only fixes from here', all('FAILED  worse: exit code 1').test(one1.text) && one1.text.includes('From here only fixes'), one1)
+  check('a check that could not test never ran, whatever its exit code', all("NEVER RAN  away: it couldn't test: no test PC").test(one1.text) && !/FAILED  away/.test(one1.text), one1)
+  const two2 = tests(), reran = ran()
+  check('after its second try it is one too, and the known one is not run again', all('KNOWN ISSUE  worse').test(two2.text) && reran.includes('worse') && !reran.includes('slow'), [two2, reran])
+  check('what must pass still holds the release, and says to stop mending', gate().code === 1 && all('NOT PASSED  must').test(gate().text) && two2.text.includes('hold that piece back'), two2)
+  listOf(sees, app, aimed, slow, worse, { ...must, canWait: true }, away); tests(); ran()
+  check('calling it canWait afterwards does not help', all('NOT PASSED  must').test(gate().text), gate())
+  listOf(sees, app, aimed, slow, worse, one('must', "if (Test-Path gone.log) { 'CANNOT TEST: no drive'; exit 1 }", ['src/A*']), one('away', "'x'", ['src/A*'])); put(`${rules}/gone.log`, 'x'); tests(); ran()
+  check('a failed check that then could not run says both', /NOT PASSED  must.*failed: exit code 1 \(that was an earlier run; in the last one it never ran.*no drive/.test(gate().text), gate())
+  rmSync(`${rules}/gone.log`); tests(); ran(); const through = await publish()
+  check('the release goes through and names the known issues', !through.deny && through.context?.join().includes('KNOWN ISSUE  worse'), through)
+  check('a known one can still be asked for', tests('-Only', 'slow').text.includes('1 checks to run') && ran().includes('slow'))
+  }
+  if (only === 'copy') {
+  // --- from an agent's own copy: proving works there, the list does not ---
+  rawList(sees, app, aimed, one('new', "if (!(Test-Path src/New.cs)) { exit 1 }", ['src/New*'])); put(`${rules}/src/New.cs`, 'x\n'); git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'next')
+  git(rules, 'worktree', 'add', '-q', '--detach', `${home}/lane`)
+  const lane = (...a) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/pc-testing/Run-Tests.ps1`, '-Project', `${home}/lane`, ...a], { encoding: 'utf8' })
+  check('an agent proves its check in its own copy', /^PROVEN  new/m.test(lane('-Prove').stdout) && lane().status === 2 && !gate().text.includes('NOT PROVEN'), gate())
+  git(rules, 'tag', 'v1.0.2'); rmSync(`${rules}/.git/claude-work/tests-proven.json`); put(`${rules}/src/New.cs`, 'y\n')
+  check('what the last release had needs no new proof', !gate().text.includes('NOT PROVEN'), gate())
+  }
   }
   if (only.startsWith('pcs')) {
   // --- the list on pretend test PCs: a module that only keeps lock files, and hands one to another project when want.txt says it waits ---
@@ -560,5 +633,6 @@ Export-ModuleMember -Function Reset-MyTestPC, Enter-TestPC, Exit-TestPC, Test-Te
   }
 } catch (err) { failed++; console.log(`FAIL the self-check itself: ${err.stack}`) }
 finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }) }
+if (!passed && !failed) { failed++; console.log('FAIL this part checked nothing') }
 console.log(`${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

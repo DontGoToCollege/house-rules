@@ -5,6 +5,8 @@ ran, or covers code that changed since it passed. house-rules refuses a release 
     Run-Tests.ps1 -Project <folder> -List      what is due, and which changed files no check covers. Runs nothing.
     Run-Tests.ps1 -Project <folder>            runs it (in the background: it can take longer than a command may)
     Run-Tests.ps1 -Project <folder> -Gate      what a release still lacks; house-rules asks this
+    Run-Tests.ps1 -Project <folder> -Prove     tries every new or changed check (below); also in an agent's own copy
+    -Only <name>                               just the checks with that name (* matches anything), also a known issue
     -Since <tag>                               compare with another release than the last one, to try the list out
 
 The list is <project>\tools\tests\checks.json. It goes public with the project: no personal paths.
@@ -21,7 +23,16 @@ The list is <project>\tools\tests\checks.json. It goes public with the project: 
                                                                is still named as not covered. Optional
                     "clean": true,                             freshly wiped test PC before and after it: for one that counts what's there
                                                                or leaves it changed. Optional
-                    "minutes": 15 } ] }                        stopped after this long. Optional
+                    "minutes": 15,                             stopped after this long. Optional
+                    "bad": "& tools/tests/redo-app.ps1 -Exe x",  the same check on something that's wrong, to prove it notices. Optional
+                    "canWait": true } ] }                      about speed or looks, never the owner's files or an update: its failure can
+                                                               wait for the next version. Optional
+
+A check has to be proven before the list takes it: it passes on the code as it is, and fails on the last release (built in a throwaway copy, with
+today's tools/tests) or on its "bad". Asked again when its line or a script it names changes; not of a "general" one, or before the first release.
+That copy has only what's in git: $env:TESTS_PROJECT is the real project's folder. After three failed tries it takes -Retry.
+A script that can't do its work (no drive, no test PC, no old version) prints a line "CANNOT TEST: why" and stops: that says nothing about the app.
+A canWait check doesn't hold a release up when the last release fails it too, or once it was tried twice: it's then a KNOWN ISSUE.
 
 The longest checks start first, going by their last run. A project that tests alone gets every free test PC that this PC can feed; when another one waits, it gives
 one back between two checks, until they're shared evenly (TestPC.psm1 decides).
@@ -29,7 +40,7 @@ one back between two checks, until they're shared evenly (TestPC.psm1 decides).
 Once each is enough. Only a check that failed and now passes with nothing changed has to pass four times in a row: it may be random.
 A pass counts until a file the check covers changes, or its scripts in tools\tests (also the ones those name).
 Exit code: 0 all passed or nothing due, 1 something failed or never ran, 2 the list couldn't be used. #>
-param([Parameter(Mandatory)][string]$Project, [switch]$List, [switch]$Gate, [string]$Since)
+param([Parameter(Mandatory)][string]$Project, [switch]$List, [switch]$Gate, [switch]$Prove, [switch]$Retry, [string]$Only = '*', [string]$Since)
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
 
@@ -62,17 +73,33 @@ function Get-Changed([string]$from) {
 function Test-Covers($covers, [string]$file) { if ($file -eq '*') { return $true }; foreach ($c in $covers) { if ($file -like $c) { return $true } }; $false }
 function Get-Covers($check, $was) { @(@($check.covers) + @($was.covers) | Where-Object { $_ } | Select-Object -Unique) }   # covering less doesn't undo what it covered when it ran
 function Test-Due($covers) { !$tag -or @(Get-Changed $tag | Where-Object { Test-Covers $covers $_ }).Count -gt 0 }
-# The scripts in tools/tests that a check runs, and the ones those name
+# The scripts in tools/tests that a text names
+function Get-Named([string]$text) {
+    Get-ChildItem -LiteralPath "$root\tools\tests" -File -Recurse | Where-Object { $_.Name -ne 'checks.json' -and $_.Extension -ne '.md' -and $_.Length -lt 1MB -and
+        $text -match "(?<![\w-])$([regex]::Escape($_.Name))" }   # lib.ps1 isn't my-lib.ps1
+}
+# The ones a check runs, and the ones those name
 function Get-Scripts($check) {
     $found = @{}; $texts = New-Object Collections.Queue; $texts.Enqueue("$($check.run)")
-    while ($texts.Count) {
-        $text = $texts.Dequeue()
-        foreach ($f in Get-ChildItem -LiteralPath "$root\tools\tests" -File -Recurse | Where-Object { $_.Name -ne 'checks.json' -and $_.Extension -ne '.md' -and $_.Length -lt 1MB }) {
-            if ($found[$f.Name] -or $text -notmatch "(?<![\w-])$([regex]::Escape($f.Name))") { continue }   # lib.ps1 isn't my-lib.ps1
-            $found[$f.Name] = $true; $texts.Enqueue([IO.File]::ReadAllText($f.FullName))
-        }
-    }
+    while ($texts.Count) { foreach ($f in Get-Named $texts.Dequeue()) { if (!$found[$f.Name]) { $found[$f.Name] = $true; $texts.Enqueue([IO.File]::ReadAllText($f.FullName)) } } }
     $found
+}
+# What a proof is for: the check's line and the scripts it names itself.
+# shortcut: a changed helper (lib.ps1) asks for no new proof, or every check would need one; its checks do run again
+function Get-Print($c) {
+    $text = "$($c.run)|$($c.pass)|$($c.bad)" + ((Get-Named "$($c.run) $($c.bad)" | Sort-Object Name | ForEach-Object { [IO.File]::ReadAllText($_.FullName) -replace "`r" }) -join '')
+    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) -replace '-'
+}
+function Test-Proven($c) {
+    if (!$tag -or $c.general -or ($proofs[$c.name] -and $proofs[$c.name].print -eq (Get-Print $c))) { return $true }
+    if (!($released | Where-Object { "$($_.run)" -ceq "$($c.run)" -and "$($_.pass)" -ceq "$($c.pass)" })) { return $false }
+    $changed = @(Get-Changed $tag | Where-Object { $_ -like 'tools/tests/*' } | ForEach-Object { ($_ -split '/')[-1] })
+    !(Get-Named "$($c.run)" | Where-Object { $_.Name -in $changed })
+}
+# Why a check that didn't pass may ship anyway; nothing when it may not
+function Get-Known($c) {
+    $was = $done[$c.name]; if (!$c.canWait -or !$was -or $was.must -or $was.status -eq 'passed') { return }
+    if ($was.before) { "$($was.before) fails it too" } elseif ($was.tries -ge 2) { "tried $($was.tries) times" }
 }
 # Has the code it covers, or one of its scripts, changed since that run?
 function Test-Stale($check, $was) {
@@ -84,22 +111,33 @@ function Test-Stale($check, $was) {
 }
 # written beside it and swapped in: a run cut short leaves the old one, never half a file
 function Save-Done {
+    if ($Prove) { return }
     [IO.File]::WriteAllText("$donePath.new", ([pscustomobject]@{ tag = $tag; checks = [pscustomobject]$done } | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
     Move-Item -LiteralPath "$donePath.new" $donePath -Force
 }
 function Set-Done($check, [string]$status, [string]$why, [int]$seconds) {
-    if ($status -eq 'passed') { $took[$check.name] = $seconds; [IO.File]::WriteAllText($tookPath, ([pscustomobject]$took | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) }
-    $done[$check.name] = [pscustomobject]@{ status = $status; why = $why; seconds = $seconds; tree = $tree; run = $check.run; pass = $check.pass; covers = (Get-Covers $check $done[$check.name]) }; Save-Done
+    $was = $done[$check.name]
+    if ($status -eq 'passed' -and !$Prove) { $took[$check.name] = $seconds; [IO.File]::WriteAllText($tookPath, ([pscustomobject]$took | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) }
+    $done[$check.name] = [pscustomobject]@{ status = $status; why = $why; seconds = $seconds; tree = $tree; run = $check.run; pass = $check.pass; covers = (Get-Covers $check $was)
+        tries = $(if ($status -eq 'passed') { 0 } else { [int]$was.tries + [int]($why -ne '') }); before = ''; note = ''
+        must = [bool]($was.must -or !$check.canWait) }; Save-Done   # must: calling it canWait after it failed doesn't help
+}
+# It couldn't run this time. One that failed before still has failed, but says so.
+function Set-NotRun($c, [string]$why, [int]$seconds) {
+    if ($c.of) { $twins[$c.of] = [pscustomobject]@{ ok = $false; clean = $false; why = $why }; return }
+    if ($done[$c.name].status -eq 'failed') { $done[$c.name] | Add-Member note "that was an earlier run; in the last one it never ran: $why" -Force; $done[$c.name] | Add-Member tries ([int]$done[$c.name].tries + 1) -Force; Save-Done }
+    else { Set-Done $c 'never ran' $why $seconds }
+    Say "NEVER RAN  $($c.name): $why"
 }
 function Say([string]$text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
 
 # --- one step in a PowerShell of its own ---
-function Start-Step([string]$name, [string[]]$commands, [double]$minutes, [string]$owner) {
+function Start-Step([string]$name, [string[]]$commands, [double]$minutes, [string]$owner, [string]$dir = $root) {
     $log = Join-Path $logs (($name -replace '[^\w -]', '_') + '.log')
     $text = "`$ProgressPreference = 'SilentlyContinue'; try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding `$false } catch { }; `$global:LASTEXITCODE = 0"
     foreach ($c in $commands) { $text += "`n$c`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE } elseif (-not `$?) { exit 1 }" }   # the first that fails ends it
-    $env:CLAUDE_CODE_SESSION_ID = if ($owner) { $owner } else { $session }; $env:TESTPC_VM = $null
-    $p = Start-Process powershell.exe -NoNewWindow -PassThru -WorkingDirectory $root -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($text)))
+    $env:CLAUDE_CODE_SESSION_ID = if ($owner) { $owner } else { $session }; $env:TESTPC_VM = $null; $env:TESTS_PROJECT = $root
+    $p = Start-Process powershell.exe -NoNewWindow -PassThru -WorkingDirectory $dir -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($text)))
     [void]$p.Handle   # without it the exit code is lost
     $step = [pscustomobject]@{ name = $name; process = $p; log = $log; minutes = $minutes; clock = [Diagnostics.Stopwatch]::StartNew() }
     [void]$running.Add($step); $step
@@ -117,8 +155,9 @@ function Get-Result($step, [string]$pass) {
     if ($err -match '^#< CLIXML') { $err = [Net.WebUtility]::HtmlDecode((([regex]::Matches($err, '<S S="Error">(.*?)</S>') | ForEach-Object { $_.Groups[1].Value }) -join '')) -replace '_x000D_|_x001B_\[[\d;]*m' -replace '_x000A_', "`n" }
     $out = "$(Read-Log $step.log)`n$err"
     $code = $step.process.ExitCode
-    $why = if ($late) { "stopped after $($step.minutes) minutes" } elseif ($code) { "exit code $code" } elseif ($pass -and $out -notmatch $pass) { "its output has no '$pass'" }
-    [pscustomobject]@{ ok = !$why; why = $why; tail = (($out -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 8) -join "`n") }
+    $cannot = if (!$late -and $out -cmatch '(?m)^\s*CANNOT TEST:?\s*(.*?)\s*$') { "it couldn't test: $($Matches[1])" }
+    $why = if ($cannot) { $cannot } elseif ($late) { "stopped after $($step.minutes) minutes" } elseif ($code) { "exit code $code" } elseif ($pass -and $out -notmatch $pass) { "its output has no '$pass'" }
+    [pscustomobject]@{ ok = !$why; why = $why; cannot = $cannot; clean = !$late -and !$cannot; tail = (($out -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 8) -join "`n") }
 }
 function Wait-Step($step) { while (!($r = Get-Result $step '')) { Start-Sleep -Milliseconds 100 }; $r }
 
@@ -131,8 +170,8 @@ try {
         throw "there is no $listPath (its layout is at the top of this script)"
     }
     $gitDir, $common = Read-Git rev-parse --path-format=absolute --git-dir --git-common-dir
-    if ($gitDir -ne $common) { throw 'this is an agent''s own copy. The list runs once, on the joined project.' }
-    $work = "$common\claude-work"; $logs = "$work\test-logs"; $donePath = "$work\tests-done.json"
+    if ($gitDir -ne $common -and !$Prove) { throw 'this is an agent''s own copy. The list runs once, on the joined project.' }
+    $work = "$common\claude-work"; $logs = "$work\test-logs$(if ($Prove) { "\prove-$(Split-Path $root -Leaf)" })"; $donePath = "$work\tests-done.json"
     $null = New-Item -ItemType Directory -Force $logs
 
     $file = [IO.File]::ReadAllText($listPath) | ConvertFrom-Json
@@ -148,25 +187,44 @@ try {
     # A tag on exactly this code is the release being made, or just made: compare with the one before.
     $tag = if ($Since) { $Since } else { Read-Git tag --merged HEAD --sort=-creatordate | Where-Object { (Read-Git rev-parse "$_^{tree}") -ne $tree } | Select-Object -First 1 }
     $done = [ordered]@{}   # what ran since that release
-    if (Test-Path $donePath) { $old = try { [IO.File]::ReadAllText($donePath) | ConvertFrom-Json } catch { }; if ($old -and "$($old.tag)" -eq "$tag") { $old.checks.PSObject.Properties | ForEach-Object { $done[$_.Name] = $_.Value } } }
+    if (!$Prove -and (Test-Path $donePath)) { $old = try { [IO.File]::ReadAllText($donePath) | ConvertFrom-Json } catch { }; if ($old -and "$($old.tag)" -eq "$tag") { $old.checks.PSObject.Properties | ForEach-Object { $done[$_.Name] = $_.Value } } }
+
+    $proofPath = "$work\tests-proven.json"; $proofs = @{}
+    function Read-Proofs { if (Test-Path $proofPath) { try { ([IO.File]::ReadAllText($proofPath) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $proofs[$_.Name] = $_.Value } } catch { } } }
+    Read-Proofs
+    $released = @(if ($tag -and (Read-Git ls-tree --name-only $tag '--' tools/tests/checks.json)) { try { ((Read-Git show "${tag}:tools/tests/checks.json") -join "`n").TrimStart([char]0xFEFF) | ConvertFrom-Json | ForEach-Object checks } catch { } })
 
     # Once testing has started, a check can't be got rid of by deleting it or by covering less.
     $session = $env:CLAUDE_CODE_SESSION_ID
     $gone = @($done.Keys | Where-Object { $_ -notin $checks.name -and (Test-Due $done[$_].covers) })
     $due = @($checks | Where-Object { (Test-Due $_.covers) -or ($done.Contains($_.name) -and (Test-Due (Get-Covers $_ $done[$_.name]))) })
     $todo = @($due | Where-Object { $was = $done[$_.name]; !$was -or $was.status -ne 'passed' -or (Test-Stale $_ $was) })
+    if ($Only -eq '*') { $todo = @($todo | Where-Object { !(Get-Known $_) }) } else { $todo = @($todo | Where-Object { $_.name -like $Only }) }
+    if ($Prove) { $gone = @(); $due = $todo = @($checks | Where-Object { $_.name -like $Only -and !(Test-Proven $_) }) }
     $bare = @(if ($tag) { Get-Changed $tag | Where-Object { $f = $_; $f -notmatch '^(tools/tests|\.claude)/|(^|/)\.git' -and !($checks | Where-Object { !$_.general -and (Test-Covers $_.covers $f) }) } })
 
-    function Get-Why($c) { $was = $done[$c.name]; if (!$was -or $was.status -eq 'never ran') { "never ran$(if ($was.why) { ": $($was.why)" })" } elseif ($was.status -eq 'failed') { "failed: $($was.why)" } else { 'the code it covers, or its script, changed since it passed' } }
+    function Get-Why($c) { $was = $done[$c.name]; if (!$was -or $was.status -eq 'never ran') { "never ran$(if ($was.why) { ": $($was.why)" })" } elseif ($was.status -eq 'failed') { "failed: $($was.why)$(if ($was.note) { " ($($was.note))" })" } else { 'the code it covers, or its script, changed since it passed' } }
     function Write-Extra {
         if ($gone) { Say "TAKEN OFF THE LIST after testing started: $($gone -join ', '). Put them back." }
         if ($bare) { Say "NO CHECK COVERS $($bare.Count) changed file(s): $(($bare | Select-Object -First 12) -join ', ')$(if ($bare.Count -gt 12) { ', ...' })" }
     }
     if ($List -or $Gate) {
-        foreach ($c in $todo) { Say "$(if ($Gate) { 'NOT PASSED' } else { 'DUE' })  $($c.name) ($($c.where)): $(Get-Why $c)" }
-        Say "$($due.Count - $todo.Count) of $($due.Count) checks passed that the changes since $(if ($tag) { $tag } else { 'the start' }) call for."
+        foreach ($c in $todo) { Say "$(if ($Gate) { 'NOT PASSED' } else { 'DUE' })  $($c.name) ($($c.where)): $(Get-Why $c)$(if (!(Test-Proven $c)) { '. NOT PROVEN yet: -Prove' })" }
+        Say "$(@($due | Where-Object { $done[$_.name].status -eq 'passed' -and $_ -notin $todo }).Count) of $($due.Count) checks passed that the changes since $(if ($tag) { $tag } else { 'the start' }) call for."
+        foreach ($c in $due) { if ($k = Get-Known $c) { Say "KNOWN ISSUE  $($c.name): $(Get-Why $c). It can ship: $k." } }
         Write-Extra
         exit [int]($Gate -and ($todo -or $gone))
+    }
+
+    if ($Prove) {
+        $tired = @($todo | Where-Object { !$Retry -and $proofs[$_.name].tries -ge 3 })
+        foreach ($c in $tired) { Say "NOT PROVEN  $($c.name): three tries failed. Stop mending it: take its line off the list and report it, with what isn't tested now. The chat can hand it out afresh with -Retry." }
+        $due = $todo = @($todo | Where-Object { $_ -notin $tired })
+        if (!$todo) { if (!$tired) { Say 'Nothing to prove.' }; exit [int]($tired.Count -gt 0) }
+    }
+    elseif ($raw = @($todo | Where-Object { !(Test-Proven $_) })) {
+        Say "Nothing ran: $($raw.Count) check(s) are new or changed and not proven yet: $($raw.name -join ', '). Run this with -Prove first."
+        exit 1
     }
 
     # --- the run ---
@@ -177,6 +235,28 @@ try {
     $running = New-Object Collections.ArrayList
     $here = New-Object Collections.Queue; $there = New-Object Collections.Queue
     $times = @{}; $tails = @{}; $said = 0
+    # A check's second go, on something it should fail: its "bad", or the last release. That's its proof; for a canWait one that failed it
+    # says whether this version made it worse. $compare waits until the rest is done, as it needs a build of its own.
+    $twins = @{}; $compare = New-Object Collections.ArrayList; $copy = "$([IO.Path]::GetTempPath())house-rules-$(Split-Path $root -Leaf)-$PID"
+    function Add-Twin($c) {
+        $t = [pscustomobject]@{ of = $c.name; name = "$($c.name) (on $(if ($Prove -and $c.bad) { 'something bad' } else { $tag }))"; run = $c.run; pass = $c.pass; where = $c.where; minutes = $c.minutes; clean = $c.clean; dir = $copy }
+        if (!$Prove -or !$c.bad) { [void]$compare.Add($t); return }
+        $t.run = $c.bad; $t.dir = $root; Add-Check $t
+    }
+    function Add-Check($c) { if ($c.where -eq 'here') { $here.Enqueue($c) } else { $there.Enqueue($c) } }
+    function Start-Compare {
+        $waiting = @($compare); $compare.Clear()
+        $why = try {
+            $null = Read-Git worktree add -q --detach $copy $tag
+            if (Test-Path "$copy\tools\tests") { Remove-Item "$copy\tools\tests" -Recurse -Force }
+            $null = New-Item -ItemType Directory -Force "$copy\tools"; Copy-Item "$root\tools\tests" "$copy\tools" -Recurse -Force
+            foreach ($b in $file.build, $(if ($waiting.where -contains 'testpc') { $file.buildTestPC })) {
+                if ($b -and !($r = Wait-Step (Start-Step "build of $tag" $b 15 '' $copy)).ok) { "its build failed ($($r.why)): $($r.tail -replace '\s*\n\s*', ' | ')"; break }
+            }
+        } catch { "$_" }
+        foreach ($t in $waiting) { if ($why) { Set-NotRun $t "no copy of ${tag}: $why" } else { Add-Check $t } }
+        Say "$tag built, to compare with"
+    }
     # Longest first, so none is left running alone at the end. One that never ran counts as its time limit.
     $took = [ordered]@{}; $tookPath = "$work\test-seconds.json"   # kept from release to release
     if (Test-Path $tookPath) { try { ([IO.File]::ReadAllText($tookPath) | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $took[$_.Name] = $_.Value } } catch { } }
@@ -184,7 +264,7 @@ try {
     foreach ($c in $todo) {
         $was = $done[$c.name]
         $times[$c.name] = if ($was.status -eq 'failed' -and !(Test-Stale $c $was)) { 4 } else { 1 }
-        if ($c.where -eq 'here') { $here.Enqueue($c) } else { $there.Enqueue($c) }
+        Add-Check $c
     }
     # On the list from here on. One that failed keeps saying so until it has run again.
     foreach ($c in $todo) { if ($done[$c.name].status -ne 'failed') { Set-Done $c 'never ran' '' 0 } }
@@ -199,8 +279,8 @@ try {
     function Get-Borrow([int]$wait) { "$load; Exit-TestPC; Enter-TestPC '$who test list' -WaitMinutes $wait -Project '$project' -ErrorAction Stop" }
     function New-Pc([int]$n, [int]$wait) { [pscustomobject]@{ n = $n; owner = "$ours$n"; wait = $wait; step = $null; doing = ''; next = $null; free = $false; used = $false; dirty = $false } }
     $pcs = @()
-    function Skip-There([string]$why) { while ($there.Count) { $c = $there.Dequeue(); if ($done[$c.name].status -ne 'failed') { Set-Done $c 'never ran' $why 0 }; Say "NEVER RAN  $($c.name): $why" } }
-    function Start-Check($a) { $c = $a.check; $a.step = Start-Step $c.name $c.run $(if ($c.minutes) { $c.minutes } else { 15 }) $a.pc.owner }
+    function Skip-There([string]$why) { while ($there.Count) { Set-NotRun $there.Dequeue() $why 0 } }
+    function Start-Check($a) { $c = $a.check; $a.step = Start-Step $c.name $c.run $(if ($c.minutes) { $c.minutes } else { 15 }) $a.pc.owner $(if ($c.dir) { $c.dir } else { $root }) }
     function Start-Pc($pc, [string]$doing, [string]$command, [double]$minutes) { $pc.free = $false; $pc.doing = $doing; $pc.step = Start-Step "$doing test PC $($pc.n)" $command $minutes $pc.owner }
     function Start-Clean($a) { $a.pc.next = $a; Start-Pc $a.pc 'wipe' "$load; Enter-TestPC '$who test list' -WaitMinutes 60 -Project '$project' -ErrorAction Stop" 70 }   # wipes the one it has; a script may have given it back
     function New-Check($c, $pc) { $a = [pscustomobject]@{ check = $c; pc = $pc; step = $null; passed = 0; seconds = 0 }; if (!$pc) { Start-Check $a } elseif ($pc.dirty -or ($c.clean -and $pc.used)) { Start-Clean $a } else { Start-Check $a }; if ($pc) { $pc.free = $false; $pc.used = $true; $pc.dirty = [bool]$c.clean }; $a }
@@ -232,7 +312,8 @@ try {
             else { $pcs = @(New-Pc 1 60) }
         }
         $active = @(); $look = [DateTime]::MinValue
-        while ($active -or $here.Count -or $there.Count -or $pcs) {
+        while ($active -or $here.Count -or $there.Count -or $pcs -or $compare.Count) {
+            if ($compare.Count -and !($active -or $here.Count -or $there.Count -or $pcs -or $pcBuild)) { Start-Compare }
             if ($pcBuild -and ($r = Get-Result $pcBuild '')) {
                 $pcBuild = $null
                 if ($r.ok) { Say 'buildTestPC done'; $pcs = @(New-Pc 1 60) } else { Skip-There "its build failed ($($r.why)): $($r.tail -replace '\s*\n\s*', ' | ')" }
@@ -246,7 +327,7 @@ try {
                     elseif (!$r.ok) {
                         $pcs = @($pcs | Where-Object { $_ -ne $pc })
                         $why = "no test PC ($($r.why)): $($r.tail -replace '\s*\n\s*', ' | ')"
-                        if ($again) { $active = @($active | Where-Object { $_ -ne $again }); Set-Done $again.check 'never ran' $why $again.seconds; Say "NEVER RAN  $($again.check.name): $why" }
+                        if ($again) { $active = @($active | Where-Object { $_ -ne $again }); Set-NotRun $again.check $why $again.seconds }
                         $look = [DateTime]::UtcNow.AddSeconds(60)
                         if ($pc.wait -and !$pcs) { Skip-There $why }   # an extra one that someone else was quicker for is no loss
                     }
@@ -281,8 +362,11 @@ try {
                     continue
                 }
                 $active = @($active | Where-Object { $_ -ne $a })
-                if ($r.ok) { Set-Done $c 'passed' $(if ($a.passed -gt 1) { "it failed once before with nothing changed, then passed $($a.passed) times" }) $a.seconds; Say "PASSED  $($c.name) ($($a.seconds) s)" }
+                if ($c.of) { $twins[$c.of] = $r }
+                elseif ($r.cannot) { Set-NotRun $c $r.why $a.seconds }
+                elseif ($r.ok) { Set-Done $c 'passed' $(if ($a.passed -gt 1) { "it failed once before with nothing changed, then passed $($a.passed) times" }) $a.seconds; Say "PASSED  $($c.name) ($($a.seconds) s)" }
                 else { $tails[$c.name] = $r.tail; $why = if ($a.passed) { "$($r.why), after $($a.passed) passes: it fails now and then" } else { $r.why }; Set-Done $c 'failed' $why $a.seconds; Say "FAILED  $($c.name) ($($a.seconds) s): $why" }
+                if (!$c.of -and $tag -and $(if ($Prove) { $r.ok } else { !$r.ok -and !$r.cannot -and $c.canWait })) { Add-Twin $c }
                 # a failure can leave the test PC in any state: the next check gets a clean one
                 if ($a.pc) { $a.pc.free = $true; if (!$r.ok) { $a.pc.dirty = $true } }
             }
@@ -293,19 +377,41 @@ try {
     finally {
         foreach ($s in @($running)) { Stop-Step $s }
         $running.Clear()
+        if (Test-Path -LiteralPath $copy) { try { $null = Read-Git worktree remove --force $copy } catch { Say "LEFT BEHIND, delete it: $copy" } }
         if ($module) { Clear-Borrows }
         $env:CLAUDE_CODE_SESSION_ID = $session; $turn.ReleaseMutex()
     }
 
+    if ($Prove) {
+        Read-Proofs; $bad = 0   # another agent may have proven its own meanwhile
+        foreach ($c in $todo) {
+            $was = $done[$c.name]; $t = $twins[$c.name]; $on = if ($c.bad) { 'its "bad"' } else { $tag }
+            $why = if ($was.status -ne 'passed') { "on the code as it is $(if ($was.status -eq 'failed') { "it fails: $($was.why)" } else { $was.why })" }
+                elseif ($t.ok) { "it passes on $on too, so it wouldn't notice. Give it a ""bad"" that is really wrong, or make it look at what changed" }
+                elseif (!$t.clean) { "on $on it came to no answer: $($t.why)" }
+            $proofs[$c.name] = [pscustomobject]@{ print = $(if (!$why) { Get-Print $c }); tries = $(if ($why -and !($was.status -eq 'never ran')) { [int]$proofs[$c.name].tries + 1 } elseif ($why) { [int]$proofs[$c.name].tries } else { 0 }) }
+            if ($why) { $bad++; Say "NOT PROVEN  $($c.name): $why"; $tail = if ($was.status -eq 'passed') { $t.tail } else { $tails[$c.name] } }
+            else { Say "PROVEN  $($c.name): it passes now and fails on $on ($($t.why)). Is this the reason it should fail for?"; $tail = $t.tail }
+            if ($tail) { Say (($tail -split "`n" | Select-Object -Last 4 | ForEach-Object { "    $_" }) -join "`n") }
+        }
+        [IO.File]::WriteAllText($proofPath, ([pscustomobject]$proofs | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+        exit [int]($bad -gt 0)
+    }
+    foreach ($c in $todo) { if ($t = $twins[$c.name]) { if (!$t.ok -and $t.clean) { $done[$c.name] | Add-Member before $tag -Force; Save-Done } } }
+
     # --- the report: failed first, then never ran, then passed ---
     Say "`n--- $([math]::Round($clock.Elapsed.TotalMinutes, 1)) minutes ---"
     foreach ($s in 'failed', 'never ran') { foreach ($c in $due | Where-Object { $done[$_.name].status -eq $s }) {
-        Say "$($s.ToUpper())  $($c.name)$(if ($done[$c.name].why) { ": $($done[$c.name].why)" })"
+        $was = $done[$c.name]
+        if ($k = Get-Known $c) { Say "KNOWN ISSUE  $($c.name): $(Get-Why $c). It can ship: $k." }
+        else { Say "$($s.ToUpper())  $($c.name)$(if ($was.why) { ": $($was.why)" })$(if ($was.note) { " ($($was.note))" })$(if ($was.must -and $was.tries -ge 2) { ". Tried $($was.tries) times: hold that piece back, or tell the owner; don't go on mending" })" }
         if ($tails[$c.name]) { Say (($tails[$c.name] -split "`n" | ForEach-Object { "    $_" }) -join "`n"); Say "    all of it: $(Join-Path $logs (($c.name -replace '[^\w -]', '_') + '.log'))" }
     } }
     $good = @($due | Where-Object { $done[$_.name].status -eq 'passed' })
     Say "PASSED  $($good.Count) of $($due.Count)$(if ($good) { ": $($good.name -join ', ')" })"
     foreach ($c in $good | Where-Object { $done[$_.name].why }) { Say "    $($c.name): $($done[$c.name].why)" }
     Write-Extra
-    exit [int]($good.Count -lt $due.Count -or $gone.Count -gt 0)
+    $known = @($due | Where-Object { Get-Known $_ })
+    if ($good.Count + $known.Count -lt $due.Count) { Say 'From here only fixes for what failed, in one go: every other change waits for the next version, as it makes checks run again.' }
+    exit [int]($good.Count + $known.Count -lt $due.Count -or $gone.Count -gt 0)
 } catch { Say "The test list couldn't be used: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"; exit 2 }

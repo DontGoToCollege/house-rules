@@ -29,7 +29,8 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 
 ## How much to test
 
-**A builder tests about 10 minutes in all (owner's rule, 2026-12-24)**, then reports: failed first, then never ran, then passed. house-rules adds up an agent's test commands and says when it's past that. Longer only for code that changed and that moves, replaces or deletes files.
+**A builder tests about 10 minutes in all (owner's rule, 2026-12-24)**, then reports: failed first, then never ran, then passed. house-rules adds up an agent's test commands, those in the background too, and since 2026-12-27 refuses the next one past that. Longer only for code that changed and that moves, replaces or deletes files (the refusal says how).
+- **Three tries per test script (owner's rule, 2026-12-27).** One that failed three times is refused: report it, with whether the script or the app seems at fault. Both counts start afresh when the chat sends the agent on, so the chat sends it on only for something new.
 - Pick the checks before starting: the few that would catch a bug in this change. Run each once; only a failed one again, after its fix.
 - **Once per stage:** a builder checks its own piece. The full check runs once, on the combined build: the test list, below.
 - **Wait for the thing itself** (a log line, a file, a window), never a fixed time: pauses are slow on a quiet PC and fail on a busy one.
@@ -65,8 +66,14 @@ In Dec 2026 the last stage of a FileHub swarm took 37 to 117 minutes, as the che
   powershell -NoProfile -ExecutionPolicy Bypass -File "<this skill's folder>/Run-Tests.ps1" -Project "<project folder>"
   ```
   It builds once, runs every check that the changes since the last release call for, carries on past failures, runs the checks here beside the ones on the test PC (as many as this project may have, the longest checks first), and reports failed, never ran, passed. `-List` shows what's due without running anything.
+- **Prove a check when you write it (owner's rule, 2026-12-27).** In FileHub's 0.3.249, three of the four checks that failed in the final run were broken themselves. So the list takes a new or changed check only once `Run-Tests.ps1 -Project "<folder>" -Prove` has seen it pass on the code as it is and fail on the last release, which it builds in a throwaway copy. An agent does this in its own copy, before it reports. (`-Only "<name>"` for one of them.)
+  - Read the reason it gives for the failure: it has to be what the check is about, not a missing file. That copy has only what's in git; `$env:TESTS_PROJECT` is the real project's folder.
+  - The last release passes it too (old behaviour, a kill or a power cut)? Give the check a `"bad"`: the same script pointed at something wrong, such as a cut at a moment that never comes.
+- **A script checks its setup first**, and when it can't do its work (no drive, no test PC, an old version that doesn't start) it prints `CANNOT TEST: why` and stops. That counts as never run, not as a fault of the app. It also stops at the first step the rest depends on.
 - **Then fix everything it found in one go and run the same command again:** it repeats only what failed, never ran or covers code the fixes touched. Don't run checks from the list one by one in between, except the one a fix is for.
-- **A release is refused** while a due check isn't passed on the code as it is now, or was taken off the list after testing started. `NO CHECK COVERS` names changed files the list doesn't know: add a check, or say in the report that they weren't tested.
+- **One full run, one repair run (owner's rule, 2026-12-27).** What must pass and still fails: hold that piece back, or tell the owner; don't go on mending. A check about speed or looks gets `"canWait": true` when it's written: failing it doesn't hold the release when the last release fails it too, or after its second try. It's then a KNOWN ISSUE: in the changelog and the reply, and first in line for the next version. Never for a check about the owner's files, their data or an update.
+- **Once the full run has started, only fixes for what failed go in.** Improvements, also a reviewer's optional ones, wait for the next version: each makes checks run again.
+- **A release is refused** while a due check (known issues aside) isn't passed on the code as it is now, or was taken off the list after testing started. `NO CHECK COVERS` names changed files the list doesn't know: add a check, or say in the report that they weren't tested.
 - A check has to fail when something's wrong: exit code 1, or a `pass` pattern that only a good run prints. A script that only prints what it saw isn't a check.
 - **A project without a list** works as before. Start one when a change there needs more than the self-test: move the scripts it has into lines, nothing more.
 

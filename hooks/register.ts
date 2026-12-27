@@ -3,7 +3,7 @@ import { idFiles } from './id-files.ts'
 import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
-import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime } from './test-time.ts'
+import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -794,7 +794,7 @@ export const register: Register = on => {
     const ran = await next(e)
     if (e.agentId === undefined && !firstPrompt) firstPrompt = e.text.replace(/\s+/g, ' ').slice(0, 80)
     if (e.agentId && await laneOf($, e.agentId).catch(() => undefined)) { liveLanes.add(e.agentId); startingLanes.delete(e.agentId) } // also one woken by a message
-    const ready = baseline($).catch(() => undefined)
+    testTurn(e.agentId, String(e.text ?? '')); const ready = baseline($).catch(() => undefined)
     loops.set(e.agentId ?? '', { paths: new Set(), commands: [], ready })
     return ran
   })
