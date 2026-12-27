@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 import { testsIn } from '../hooks/test-time.ts'
+import { isBuild } from '../hooks/trim-output.ts'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -84,6 +85,9 @@ try {
     'before anything, explain why everything took so long today, we had to go across 3-4 separate chats, many many subagents, and were all running about an hour each',
     'are you eating tokens waiting for the other chat?', 'after this chat start a new chat', 'once i drag it onto another tab it should open', "let's make these changes first before handoff"])
     check(`not a request to wait: ${text.slice(0, 50)}`, !(await say(text)).includes('Waiting on another chat'))
+  await say('next task')
+  let nudge; for (let i = 0; i < 40; i++) nudge = (await call({ tool: 'Read', file_path: 'x' })).context?.join() ?? nudge
+  check('a long turn without a subagent is nudged to sonnet at medium effort', nudge?.includes('`model: sonnet`, `effort: medium` for a clear, narrow fix'), nudge)
   check('a session report is not the owner', !(await say('<side-sessions-event>wait for the other chat</side-sessions-event>')).includes('Waiting on another chat'))
 
   // --- a command that goes quiet ---
@@ -143,6 +147,59 @@ try {
   { const got = plan('M-files,L,L,L,L'); check('file work never shares an agent', / \| 1M \| /.test(got), got) }
   { const got = plan('M,M,M,M,M,M,M,M'); check('quick pieces alone are timed as before', got.includes('8 agents: about 40 min') && !got.includes('Releases:'), got) }
 
+  }
+  if (only === 'trim') {
+  // --- long build output is trimmed; everything else goes through as it was ---
+  const lines = Array.from({ length: 400 }, (_, i) => i === 150 ? 'app.cs(3,1): error CS1002: ; expected' : i === 220 ? 'FIX no README' : i === 260 ? 'warning CS0168: unused' : `step ${i} compiling something long enough`)
+  const long = lines.join('\n'), words = `Exit code 1\n${long}`
+  const failing = { isError: true, result: `Error: ${words}`, text: words, ref: 7, context: ['from another gate'] }
+  const answered = { result: { stdout: long, stderr: 'error: on stderr', interrupted: false }, text: long, ref: 8 }
+  const through = (command, given, e = {}) => call({ tool: 'Bash', command, ...e }, async () => given)
+  const saved = text => text.match(/All of it is in (.+?) : /)?.[1]
+  // the first trim of a session sweeps the folder, without being waited for and whatever a delete does
+  const old = name => { const p = `${home}/house-rules-output/${name}`; put(p, 'x'); const then = new Date(Date.now() - 8 * 86400_000); utimesSync(p, then, then); return p }
+  const [gone, locked, other] = ['gone.txt', 'locked.txt', 'other.log'].map(old); const fresh = `${home}/house-rules-output/fresh.txt`; put(fresh, 'x')
+  const { list, remove } = $.fs; let listed
+  const held = new Promise(r => { listed = r })
+  $.fs.list = async p => { await held; return list(p) }; $.fs.remove = async p => { if (p.endsWith('locked.txt')) throw new Error('in use'); return remove(p) }
+  check('the first trim does not wait for the sweep', (await through('dotnet build', failing)).result?.includes('[house-rules trimmed') && existsSync(gone))
+  listed(); await settle()
+  check('it drops saved output over a week old', !existsSync(gone))
+  check('and nothing newer, nothing else, past one it cannot delete', existsSync(fresh) && existsSync(other) && existsSync(locked))
+  $.fs.list = list; $.fs.remove = remove
+  const later = old('later.txt'); await through('dotnet build', failing); await settle()
+  check('only on the first trim', existsSync(later))
+  const passes = await through('npm test', { result: { stdout: Array.from({ length: 600 }, (_, i) => `test number ${i} passed`).join('\n'), stderr: '' } })
+  check('passed lines that are cut are not counted as errors', passes.result?.stdout.includes('[house-rules trimmed') && !passes.result.stdout.includes('more error/warning'), passes.result?.stdout?.slice(-200))
+  const odd = await through('dotnet build', { result: { stdout: lines.map((l, i) => i === 180 ? 'fatal: not a git repository' : i === 200 ? 'REDO: 2 bad' : l).join('\n'), stderr: '' } })
+  check('fatal and bad lines are kept', odd.result?.stdout.includes('fatal: not a git') && odd.result.stdout.includes('REDO: 2 bad'))
+  const red = await through('cd x && dotnet build app.csproj 2>&1', failing)
+  check('a long failing build is trimmed', red.result?.length < words.length / 2 && red.text === red.result && red.ref === undefined, red)
+  check('it is still an error, with the other context', red.isError === true && red.context?.[0] === 'from another gate', red)
+  for (const part of ['Exit code 1', 'step 0 ', 'error CS1002', 'FIX no README', 'warning CS0168', 'step 399 ', 'lines left out]']) check(`it keeps: ${part}`, red.result.includes(part))
+  check('and not the middle', !red.result.includes('step 100 '))
+  check('the full output is in the file it names', saved(red.result) && readFileSync(saved(red.result), 'utf8') === words, saved(red.result))
+  const green = await through('dotnet publish -c Release', answered)
+  check('an answered one keeps its record, stderr folded in', green.result?.stdout.includes('error: on stderr') && green.result.stderr === '' && green.result.interrupted === false && green.result.stdout.length < long.length / 2 && !green.isError && green.ref === undefined && green.text === undefined, green)
+  check('saved with both', readFileSync(saved(green.result.stdout), 'utf8') === `${long}\nerror: on stderr`)
+  const cutText = `Exit code 1\n${long}\n... [8179 characters truncated] ...\n${long}`
+  check('what the engine had already cut is not called all of it', (await through('cargo build', { isError: true, result: cutText, text: cutText })).result.includes('What the engine left of it'))
+  const many = await through('npm test', { result: { stdout: Array.from({ length: 900 }, (_, i) => `error ${i}`).join('\n'), stderr: '' } })
+  check('a flood of errors is capped, and says by how many', many.result.stdout.includes('[752 more error/warning lines'), many.result?.stdout?.slice(-200))
+  const untouched = async (name, command, given = failing, e) => { const got = await through(command, given, e); check(`untouched: ${name}`, got === given, got) }
+  await untouched('short output', 'dotnet build', { isError: true, result: 'Error: x', text: 'x' })
+  await untouched('a command that is no build', 'cat publish.ps1')
+  await untouched('the escape hatch', 'dotnet build # full-output:ok')
+  await untouched('a background command', 'dotnet build', failing, { run_in_background: true })
+  await untouched('one moved to the background', 'dotnet build', { result: { stdout: long, stderr: '', backgroundTaskId: 'b1' } })
+  await untouched('one the engine already saved', 'dotnet build', { result: { stdout: long, stderr: '', persistedOutputPath: 'x' } })
+  await untouched('a refused call', 'dotnet build', { deny: long })
+  const write = $.fs.write; $.fs.write = async () => { throw new Error('disk full') }
+  await untouched('when the file cannot be saved', 'dotnet build')
+  $.fs.write = write
+  for (const [command, want] of [['dotnet build', true], ['& "C:\\Program Files\\dotnet\\dotnet.exe" test', true], ['.\\publish.ps1 -CheckOnly', true], ['powershell -NoProfile -File "C:/a b/skills/pc-testing/Run-Tests.ps1" -Project x', false], ['.\\publish.ps1; & "C:/a b/Run-Tests.ps1" -Project x', false], ['git add -A; git commit -m "add diff view"; ./publish.ps1', true], ['$out = npm run build:prod', true], ['pnpm test | tail -50', true], ['cargo test', true], ['node tools/selftest.mjs trim', true], ['& $exe --selftest', true], ['bash -c "cd x && msbuild a.sln"', true], ['bash tools/tests/zip-ui.sh', true],
+    ['cat publish.ps1', false], ['grep msbuild build.log', false], ['git log --grep "dotnet build"', false], ['git -C x diff publish.ps1', false], ['gh run view 5 --log', false], ['echo --selftest', false], ['git commit -m "fix; dotnet build"', false], ['dotnet build | grep error', false], ['dotnet build; cat notes.txt', false], ['dotnet build; tail -n 300 build.log', false], ['dotnet build; head -20 build.log', false], ['dotnet build && tail build.log', false], ['dotnet build | tail -n 300 2>&1', true], ['dotnet build 2>&1 | head -50', true], ['dotnet test | tail -n +5 2>/dev/null', true], ['Get-Content publish.ps1', false], ['node -e "1"', false], ['npm install', false], ["cat > a.sh <<'E'\ndotnet build\nE", false]])
+    check(`${want ? 'a' : 'no'} build: ${command}`, isBuild(command) === want)
   }
   if (only === 'brief') {
   // --- the testing steps in an agent's prompt ---
@@ -477,7 +534,7 @@ try {
   }
   if (only === 'copy') {
   // --- from an agent's own copy: proving works there, the list does not ---
-  rawList(sees, app, aimed, one('new', "if (!(Test-Path src/New.cs)) { exit 1 }", ['src/New*'])); put(`${rules}/src/New.cs`, 'x\n'); git(rules, 'add', '-A'); git(rules, 'commit', '-qm', 'next')
+  rawList(sees, app, aimed, one('new', "if (!(Test-Path src/New.cs)) { exit 1 }", ['src/New*'])); put(`${rules}/src/New.cs`, 'x\n'); git(rules, 'add', '-A'); await new Promise(r => setTimeout(r, 1100)); git(rules, 'commit', '-qm', 'next')
   git(rules, 'worktree', 'add', '-q', '--detach', `${home}/lane`)
   const lane = (...a) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/pc-testing/Run-Tests.ps1`, '-Project', `${home}/lane`, ...a], { encoding: 'utf8' })
   check('an agent proves its check in its own copy', /^PROVEN  new/m.test(lane('-Prove').stdout) && lane().status === 2 && !gate().text.includes('NOT PROVEN'), gate())

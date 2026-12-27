@@ -13,6 +13,14 @@ The owner keeps using the computer while Claude tests, so testing happens behind
 - Don't touch what the owner shares with the test: save and restore the whole clipboard (every format, not just its text) if a test uses it, keep test files in the build or scratch folder, and close every test window and process when done.
 - Simply opening the app's windows can take the owner's focus, with no input sent at all: once they've been idle a little while, Windows stops guarding the foreground, so any Activate or Focus call in the app wins it. house-rules warns when a project app takes the foreground; then stop sending anything to that window.
 
+## Test files and clean-up
+
+**Always delete leftovers and test files (owner's rule, 2026-12-23).** Whatever Claude or its agents made for testing (folders, files, their items in the Recycle Bin, agents' joined copies) is deleted when the test is done, without asking and before the task is reported as finished. That rule is the owner's yes, for exactly this:
+- Only what this task made, by its known path. Look inside first: no links leading elsewhere, nothing the owner put there. A Recycle Bin item goes only when its own record names a test path; never empty the bin. Anything doubtful stays and is named.
+- Test files go in the scratchpad, or on another drive in `<drive>:\Claude-Tests\<task>`, never in a folder right on a drive: a safety check won't let Claude delete those. Don't work around a refusal: give the owner the command.
+- **Test scripts stay, for reuse:** save any worth running again in the project's `tools\tests` (no personal paths, one line each in its README) before deleting the folder they're in.
+- Each agent cleans up its own and lists what it couldn't; the chat that started it checks and finishes the job. Keep what a handoff still needs, and say so in it.
+
 ## Where to test
 
 **The lightest place that can catch the bug (owner's rule, 2026-12-24).** It replaces "ordinary work on the test PC": that made each check slower, with one machine to queue for.

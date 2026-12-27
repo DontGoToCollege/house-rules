@@ -12,7 +12,7 @@ Each lane is a subagent in its own copy of the project. The owner's rule: a slow
 2. Group them into lanes by the code they touch. Different files, or different parts of one file: separate lanes. The same function or behaviour, or one needing the other's result: one lane.
 3. A request that moves, replaces or deletes the owner's files goes in its own lane or lanes, and in its own release, after the quick pieces (4). All lanes still start together. With only one kind of request, it's one release.
 4. Shared lists (changelog, version, a menu, a settings page, the test list) belong to no lane: lanes report the line to add, and the builder that finishes (below) adds them.
-5. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet for a clear, narrow lane, the chat's own model for a feature or a bug of unknown cause.
+5. Size each request: S a small clear fix, M a normal fix or small feature, L a big feature. Sonnet at `effort: medium` for a clear, narrow lane; the chat's own model and effort for a feature or a bug of unknown cause.
 6. **Write the checks first** (`pc-testing`, "The test list"): in a project with a `tools\tests\checks.json`, the chat adds each request's lines and commits them before the lanes start, and each brief names its own. The lane writes the script its line names, proves it in its own copy (`Run-Tests.ps1 -Prove`), and reports a line that has to change. A file piece's lines go in when it joins: before that, a quick piece could make them due.
 
 ## 2. Ask the calculator

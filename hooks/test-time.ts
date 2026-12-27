@@ -12,7 +12,7 @@ export const TESTS = /--(?:test|selftest|smoke)\b|[\\/]tests[\\/][\w-]+\.(?:ps1|
 const OUTPUT = /Output is being written to: (.+?\.output)/, ENDED = /\[(?:exited with code -?\d+|killed)\]\s*$/
 const FAILED = /^\s*(?:FAIL(?:ED)?\b|NEVER RAN\b|CANNOT TEST\b)|\b[1-9]\d* (?:bad|failed)\b|\[exited with code -?[1-9]\d*\]/m
 // what really starts a test, not a command that reads, edits or commits one, or closes the test copy
-const HEREDOC = /<<-?\s*(["']?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\s|$)/g
+export const HEREDOC = /<<-?\s*(["']?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\s|$)/g
 const READS = /^\s*(?:git|gh|cat|sed|perl|grep|rg|head|tail|wc|ls|cp|mv|rm|echo|diff|Get-Content|gc|Select-String|Set-Content|Copy-Item|Remove-Item|Get-ChildItem)\b/i
 const SCRIPT = /(?:&\s*|-File[\s'",]+|\b(?:bash|sh|python3?|py)\s+|^\s*(?=\S+$|[^\s"']+\.(?:ps1|py|sh)))["']?(?:[^"'\n|;]*?[\\/](?:tests|scratchpad)|\$\{?\w+\}?)[\\/](?:[^\s"']*[\\/])?([\w-]+\.(?:ps1|py|sh))\b/i
 const STARTS = /\s["']?--(?:test|selftest|smoke)\b|\b(?:Enter|Invoke)-TestPC\b|\bStart-TestApp\b|\.wsb\b/i

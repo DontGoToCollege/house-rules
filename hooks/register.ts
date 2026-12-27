@@ -4,7 +4,7 @@ import { idFiles } from './id-files.ts'
 import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
-import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'
+import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -683,7 +683,7 @@ const LIST_LINE = /^\s*(?:\d+[.)]|[-*•])\s+\S/gm
 let subCalls = 0
 let subDelegated = false
 let subNudged = false
-const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. The owner's standing rule: the chat plans, queues, reports and answers; a builder subagent changes and tests (\`model: sonnet\` for a clear, narrow fix; model unset for a feature or a bug of unknown cause). A second subagent, not the builder, releases features and anything that moves, replaces or deletes files; small fixes that don't touch the owner's files the builder releases itself. The chat restarts the app once the release reports. If changing, testing or releasing is still ahead, send it to a subagent and say so in one line; if only planning, reporting or answering is left, carry on here.`
+const SUB_NUDGE = `house-rules: this turn has made ${SUB_LIMIT} tool calls in the main chat and none in a subagent. The owner's standing rule: the chat plans, queues, reports and answers; a builder subagent changes and tests (\`model: sonnet\`, \`effort: medium\` for a clear, narrow fix; model unset for a feature or a bug of unknown cause). A second subagent, not the builder, releases features and anything that moves, replaces or deletes files; small fixes that don't touch the owner's files the builder releases itself. The chat restarts the app once the release reports. If changing, testing or releasing is still ahead, send it to a subagent and say so in one line; if only planning, reporting or answering is left, carry on here.`
 const LIST_NUDGE = `house-rules: this prompt may list several pieces of work, or ask for a swarm. If it does: first list the pieces and the code each touches, and group the ones that meet in the same code. With 3 or more groups (2 if both are big), or when the owner says "swarm", load the parallel-work skill and run its Get-SwarmPlan.ps1, then follow its answer without asking: SWARM = start the lanes, ONE AT A TIME = the rule "Subagents: aimed, not for everything", ASK = the question box. If the owner asked for a swarm by name, swarm unless the PC has no room. Most short lists need no subagent at all.`
 
 function subCount(tool: string, agentId: string | undefined) {
@@ -751,7 +751,7 @@ export const register: Register = on => {
     for (const g of [gate, rules]) if (g && 'context' in g) ran = { ...ran, context: [...(ran.context ?? []), g.context] }
     if (ran.deny === undefined && !(ran as { isError?: boolean }).isError) await review.done?.() // a release that failed or was stopped keeps its proof for the next try
     if (/\b(git|gh)\b/.test(command)) refresh($).catch(() => {})
-    return subNudge(await focusWarning($, ran))
+    return subNudge(await focusWarning($, await trimOutput($, e, ran)))
   }).catch(($, e, next) =>
     next.called ? next(e) : { deny: `house-rules: its check failed, so this was stopped. Check by hand, then re-run with \`# ${PUSH_OK}\` or \`# ${INPUT_OK}\` added.` },
   )
