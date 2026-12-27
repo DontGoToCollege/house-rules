@@ -11,7 +11,7 @@ import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 import { testsIn } from '../hooks/test-time.ts'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -143,6 +143,24 @@ try {
   { const got = plan('M-files,L,L,L,L'); check('file work never shares an agent', / \| 1M \| /.test(got), got) }
   { const got = plan('M,M,M,M,M,M,M,M'); check('quick pieces alone are timed as before', got.includes('8 agents: about 40 min') && !got.includes('Releases:'), got) }
 
+  }
+  if (only === 'brief') {
+  // --- the testing steps in an agent's prompt ---
+  const sent = async (e = {}) => { let got; await call({ tool: 'Agent', description: 'x', prompt: 'do it', ...e }, async x => { got = x.prompt; return { result: 'ran' } }); return got }
+  const mark = 'Testing (added by house-rules)', count = (text, part) => text.split(part).length - 1
+  check('no test list: the prompt is left alone', (await sent()) === 'do it')
+  put(`${top}/tools/tests/checks.json`, '{"checks":[]}')
+  const got = await sent()
+  check('a project with a test list: the builder gets the steps', got.startsWith('do it') && got.includes(mark) && got.includes('10 minutes') && got.includes('three tries') && got.includes(`"${plugin}/skills/pc-testing/Run-Tests.ps1" -Project "<folder>" -Prove`) && got.includes('house-rules:pc-testing'), got)
+  check('not twice', count(await sent({ prompt: got }), mark) === 1)
+  for (const subagent_type of ['Explore', 'Plan', 'web-fetch', 'claude-code-guide', 'statusline-setup']) check(`not for ${subagent_type}`, (await sent({ subagent_type })) === 'do it')
+  const lane = await sent({ isolation: 'worktree', tool_use_id: 'brief-lane' })
+  check('a lane gets them once, with its rules', count(lane, mark) === 1 && count(lane, '10 minutes') === 1 && lane.includes('three tries per test script') && lane.includes('-Prove') && lane.includes('Lane rules'), lane)
+  put(`${home}/Music/Claude/Projects/Bare/x.txt`, 'x')
+  const elsewhere = `work in ${home.replace(/\//g, '\\')}\\Music\\Claude\\Projects\\Bare and change it`
+  check('the project the prompt names decides: none without a list', (await sent({ prompt: elsewhere })) === elsewhere)
+  rmSync(`${top}/tools`, { recursive: true }); put(`${home}/Music/Claude/Projects/Bare/tools/tests/checks.json`, '{}')
+  check('and one with a list, from a folder without', (await sent({ prompt: elsewhere })).includes(mark))
   }
   if (only === 'lanes') {
   // --- starting lanes: room for two, three asked for in one message ---
