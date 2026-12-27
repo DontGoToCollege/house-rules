@@ -94,10 +94,8 @@ export function trim(text: string, saved: string): string | undefined {
     out.push(lines[i].length > WIDE ? `${lines[i].slice(0, WIDE)} [... line cut]` : lines[i])
     next = i + 1
   }
-  // a failed command's text reaches us with the engine's own cut already made: don't call that all of it
-  const had = /\.\.\. \[\d+ characters truncated\] \.\.\./.test(text) ? 'What the engine left of it (it had cut the middle before house-rules saw it)' : 'All of it'
   const short = [
-    `[house-rules trimmed this build/test output (${lines.length} lines). ${had} is in ${saved} : search that rather than run again. \`${FULL}\` in a command skips trimming.]`,
+    `[house-rules trimmed this build/test output (${lines.length} lines). All of it is in ${saved} : search that rather than run again. \`${FULL}\` in a command skips trimming.]`,
     ...out,
     ...(cut ? [`[${cut} more error/warning lines are only in the file]`] : []),
   ].join('\n')
@@ -118,11 +116,11 @@ export async function trimOutput($: EngineInterface, e: object, ran: ToolCallRes
     const { command: raw, run_in_background, tool_use_id } = e as { command?: unknown; run_in_background?: unknown; tool_use_id?: string }
     const command = String(raw ?? '')
     if (ran.deny !== undefined || run_in_background || command.includes(FULL) || !isBuild(command)) return ran
-    // an errored call's result is the text the model reads; an answered one's is the tool's record
-    const record = ran.isError ? undefined : ran.result as { stdout?: string; stderr?: string; isImage?: boolean; backgroundTaskId?: string; persistedOutputPath?: string }
+    // a failed result goes back untouched: the engine refuses a rewritten one, and has already cut it
+    const record = ran.result as { stdout?: string; stderr?: string; isImage?: boolean; backgroundTaskId?: string; persistedOutputPath?: string } | undefined
     // one the engine already saved to a file shows only a preview: nothing to trim
-    if (!ran.isError && (!record || record.isImage || record.backgroundTaskId || record.persistedOutputPath)) return ran
-    const text = record ? [record.stdout, record.stderr].filter(Boolean).join('\n') : String(ran.text ?? ran.result ?? '')
+    if (ran.isError || typeof record?.stdout !== 'string' || record.isImage || record.backgroundTaskId || record.persistedOutputPath) return ran
+    const text = [record.stdout, record.stderr].filter(Boolean).join('\n')
     if (text.length <= OVER) return ran
     temp ??= (await $.process.run(['cmd', '/c', 'echo %TEMP%'])).stdout.trim().replace(/\\/g, '/') || undefined
     if (!temp) return ran
@@ -133,9 +131,7 @@ export async function trimOutput($: EngineInterface, e: object, ran: ToolCallRes
     if (!swept) { swept = true; void sweep($, `${temp}/house-rules-output`).catch(() => {}) } // not waited for
     // our own answer, without core's ref and text: those stand for the untrimmed messages
     const context = ran.context ? { context: ran.context } : {}
-    return (record
-      ? { result: { ...record, stdout: short, stderr: '' }, ...context }
-      : { isError: true, result: short, text: short, ...context }) as ToolCallResult
+    return { result: { ...record, stdout: short, stderr: '' }, ...context } as ToolCallResult
   } catch {
     return ran
   }

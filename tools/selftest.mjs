@@ -153,6 +153,7 @@ try {
   const lines = Array.from({ length: 400 }, (_, i) => i === 150 ? 'app.cs(3,1): error CS1002: ; expected' : i === 220 ? 'FIX no README' : i === 260 ? 'warning CS0168: unused' : `step ${i} compiling something long enough`)
   const long = lines.join('\n'), words = `Exit code 1\n${long}`
   const failing = { isError: true, result: `Error: ${words}`, text: words, ref: 7, context: ['from another gate'] }
+  const passing = { result: { stdout: long, stderr: '' }, text: long, ref: 7, context: ['from another gate'] }
   const answered = { result: { stdout: long, stderr: 'error: on stderr', interrupted: false }, text: long, ref: 8 }
   const through = (command, given, e = {}) => call({ tool: 'Bash', command, ...e }, async () => given)
   const saved = text => text.match(/All of it is in (.+?) : /)?.[1]
@@ -162,35 +163,36 @@ try {
   const { list, remove } = $.fs; let listed
   const held = new Promise(r => { listed = r })
   $.fs.list = async p => { await held; return list(p) }; $.fs.remove = async p => { if (p.endsWith('locked.txt')) throw new Error('in use'); return remove(p) }
-  check('the first trim does not wait for the sweep', (await through('dotnet build', failing)).result?.includes('[house-rules trimmed') && existsSync(gone))
+  check('the first trim does not wait for the sweep', (await through('dotnet build', passing)).result?.stdout.includes('[house-rules trimmed') && existsSync(gone))
   listed(); await settle()
   check('it drops saved output over a week old', !existsSync(gone))
   check('and nothing newer, nothing else, past one it cannot delete', existsSync(fresh) && existsSync(other) && existsSync(locked))
   $.fs.list = list; $.fs.remove = remove
-  const later = old('later.txt'); await through('dotnet build', failing); await settle()
+  const later = old('later.txt'); await through('dotnet build', passing); await settle()
   check('only on the first trim', existsSync(later))
   const passes = await through('npm test', { result: { stdout: Array.from({ length: 600 }, (_, i) => `test number ${i} passed`).join('\n'), stderr: '' } })
   check('passed lines that are cut are not counted as errors', passes.result?.stdout.includes('[house-rules trimmed') && !passes.result.stdout.includes('more error/warning'), passes.result?.stdout?.slice(-200))
   const odd = await through('dotnet build', { result: { stdout: lines.map((l, i) => i === 180 ? 'fatal: not a git repository' : i === 200 ? 'REDO: 2 bad' : l).join('\n'), stderr: '' } })
   check('fatal and bad lines are kept', odd.result?.stdout.includes('fatal: not a git') && odd.result.stdout.includes('REDO: 2 bad'))
-  const red = await through('cd x && dotnet build app.csproj 2>&1', failing)
-  check('a long failing build is trimmed', red.result?.length < words.length / 2 && red.text === red.result && red.ref === undefined, red)
-  check('it is still an error, with the other context', red.isError === true && red.context?.[0] === 'from another gate', red)
-  for (const part of ['Exit code 1', 'step 0 ', 'error CS1002', 'FIX no README', 'warning CS0168', 'step 399 ', 'lines left out]']) check(`it keeps: ${part}`, red.result.includes(part))
-  check('and not the middle', !red.result.includes('step 100 '))
-  check('the full output is in the file it names', saved(red.result) && readFileSync(saved(red.result), 'utf8') === words, saved(red.result))
+  const red = await through('cd x && dotnet build app.csproj 2>&1', passing)
+  check('a long build is trimmed', red.result?.stdout.length < long.length / 2 && red.ref === undefined, red)
+  check('it keeps the other context', !red.isError && red.context?.[0] === 'from another gate', red)
+  for (const part of ['step 0 ', 'error CS1002', 'FIX no README', 'warning CS0168', 'step 399 ', 'lines left out]']) check(`it keeps: ${part}`, red.result.stdout.includes(part))
+  check('and not the middle', !red.result.stdout.includes('step 100 '))
+  check('the full output is in the file it names', saved(red.result.stdout) && readFileSync(saved(red.result.stdout), 'utf8') === long, saved(red.result.stdout))
   const green = await through('dotnet publish -c Release', answered)
   check('an answered one keeps its record, stderr folded in', green.result?.stdout.includes('error: on stderr') && green.result.stderr === '' && green.result.interrupted === false && green.result.stdout.length < long.length / 2 && !green.isError && green.ref === undefined && green.text === undefined, green)
   check('saved with both', readFileSync(saved(green.result.stdout), 'utf8') === `${long}\nerror: on stderr`)
-  const cutText = `Exit code 1\n${long}\n... [8179 characters truncated] ...\n${long}`
-  check('what the engine had already cut is not called all of it', (await through('cargo build', { isError: true, result: cutText, text: cutText })).result.includes('What the engine left of it'))
   const many = await through('npm test', { result: { stdout: Array.from({ length: 900 }, (_, i) => `error ${i}`).join('\n'), stderr: '' } })
   check('a flood of errors is capped, and says by how many', many.result.stdout.includes('[752 more error/warning lines'), many.result?.stdout?.slice(-200))
-  const untouched = async (name, command, given = failing, e) => { const got = await through(command, given, e); check(`untouched: ${name}`, got === given, got) }
-  await untouched('short output', 'dotnet build', { isError: true, result: 'Error: x', text: 'x' })
+  const untouched = async (name, command, given = passing, e) => { const got = await through(command, given, e); check(`untouched: ${name}`, got === given, got) }
+  await untouched('a failed build', 'dotnet build', failing)
+  await untouched('a result that is only text', 'dotnet build', { result: words, text: words })
+  await untouched('one with the error flag and a record', 'dotnet build', { ...passing, isError: true })
+  await untouched('short output', 'dotnet build', { result: { stdout: 'x', stderr: '' } })
   await untouched('a command that is no build', 'cat publish.ps1')
   await untouched('the escape hatch', 'dotnet build # full-output:ok')
-  await untouched('a background command', 'dotnet build', failing, { run_in_background: true })
+  await untouched('a background command', 'dotnet build', passing, { run_in_background: true })
   await untouched('one moved to the background', 'dotnet build', { result: { stdout: long, stderr: '', backgroundTaskId: 'b1' } })
   await untouched('one the engine already saved', 'dotnet build', { result: { stdout: long, stderr: '', persistedOutputPath: 'x' } })
   await untouched('a refused call', 'dotnet build', { deny: long })
