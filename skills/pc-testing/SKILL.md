@@ -76,7 +76,7 @@ A Windows 11 PC inside this one, driven from outside through its virtual mouse, 
 
 A computer can have several (`C:\TestPC` has three). `Enter-TestPC` borrows a free one; every other command then goes to the one this chat borrowed.
 
-**Sharing (owner's rule, 2026-12-26):** a project that tests alone may have them all, several split them evenly. Only the test list takes more than one; a chat driving a test PC by hand gets one, and gives it back as soon as it isn't testing: it can't be shared out while it's held. The rest is automatic (`TestPC.psm1`), counted per project by who is asking now; on a PC that's short of memory or at full load a list gets no extra ones.
+**Sharing (owner's rule, 2026-12-26):** a project that tests alone may have as many as this PC can feed (two of the three on 16 threads), several split them evenly. Only the test list takes more than one; a chat driving a test PC by hand gets one, and gives it back as soon as it isn't testing: it can't be shared out while it's held. The rest is automatic (`TestPC.psm1`), counted per project by who is asking now; on a PC that's short of memory or at full load a list gets no extra ones.
 
 ```powershell
 Import-Module G:\TestPC\TestPC.psm1          # or C:\TestPC, whichever this computer has

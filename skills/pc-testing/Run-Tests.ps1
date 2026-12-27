@@ -23,7 +23,7 @@ The list is <project>\tools\tests\checks.json. It goes public with the project: 
                                                                or leaves it changed. Optional
                     "minutes": 15 } ] }                        stopped after this long. Optional
 
-The longest checks start first, going by their last run. A project that tests alone gets every free test PC; when another one waits, it gives
+The longest checks start first, going by their last run. A project that tests alone gets every free test PC that this PC can feed; when another one waits, it gives
 one back between two checks, until they're shared evenly (TestPC.psm1 decides).
 
 Once each is enough. Only a check that failed and now passes with nothing changed has to pass four times in a row: it may be random.
