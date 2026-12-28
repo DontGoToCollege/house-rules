@@ -89,21 +89,24 @@ try {
   let nudge; for (let i = 0; i < 40; i++) nudge = (await call({ tool: 'Read', file_path: 'x' })).context?.join() ?? nudge
   check('a long turn without a subagent is nudged to sonnet at medium effort', nudge?.includes('`model: sonnet`, `effort: medium` for a clear, narrow fix'), nudge)
   check('a session report is not the owner', !(await say('<side-sessions-event>wait for the other chat</side-sessions-event>')).includes('Waiting on another chat'))
+  await say('wait for the other chat'); await hooks['turn.complete']($, { reason: 'answer' }, async e => e)
+  check('a turn that waits without a watcher is not woken', !said.length, said)
 
   // --- a command that goes quiet ---
-  const minutes = async n => { said.length = 0; for (let i = 0; i < n * 2; i++) { clock += 30_000; tick?.(); await new Promise(r => setTimeout(r, 5)) } return said.length }
+  const minutes = async n => { for (let i = 0; i < n * 2; i++) { clock += 30_000; tick?.(); await new Promise(r => setTimeout(r, 5)) } }
   const out = `${home}/job.output`; put(out, 'one\n')
   await call({ tool: 'PowerShell', command: 'build', description: 'Builds it', run_in_background: true }, async () => ({ result: `Output is being written to: ${out.replace(/\//g, '\\')}. You will be notified` }))
   const quick = async () => JSON.stringify(await call({ tool: 'Bash', command: 'dir' }, async () => ({ result: 'ok' })))
-  check('a job gets its three minutes', (await minutes(2)) === 0 && !(await quick()).includes('nothing new'))
-  check('a quiet job sends no message', (await minutes(2)) === 0, said)
+  await minutes(2); check('a job gets its three minutes', !(await quick()).includes('nothing new'))
+  await minutes(2)
   const noted = await quick(); check('it rides along on the next command', noted.includes('nothing new') && noted.includes('Builds it') && noted.includes('job.output'), noted)
   check('once', !(await quick()).includes('nothing new'))
-  put(out, 'one\ntwo\n'); check('one that says something is left alone', (await minutes(2)) === 0 && !(await quick()).includes('nothing new'))
-  check('one message when nothing carried the note', (await minutes(17)) === 1 && said[0].includes('Builds it'), said)
-  put(out, 'one\ntwo\n\n[exited with code 0]\n'); check('a finished job is forgotten', (await minutes(20)) === 0 && !tick && !(await quick()).includes('nothing new'))
+  put(out, 'one\ntwo\n'); await minutes(2); check('one that says something is left alone', !(await quick()).includes('nothing new'))
+  await minutes(17); check('a note nothing carried never becomes a message', !said.length, said)
+  check('it waits for the next command', (await quick()).includes('Builds it'))
+  put(out, 'one\ntwo\n\n[exited with code 0]\n'); await minutes(20); check('a finished job is forgotten', !tick && !(await quick()).includes('nothing new'))
   let done; const slow = call({ tool: 'Bash', command: 'sleep 400' }, () => new Promise(r => { done = () => r({ result: 'ok' }) }))
-  await new Promise(r => setTimeout(r, 300)); check('a long command in the foreground says nothing', (await minutes(9)) === 0, said)
+  await new Promise(r => setTimeout(r, 300)); await minutes(9); check('a long command in the foreground says nothing', !said.length, said)
   done(); await slow
 
   // --- a builder that tests too long ---
@@ -570,7 +573,7 @@ Export-ModuleMember -Function Reset-MyTestPC, Enter-TestPC, Exit-TestPC, Test-Te
   }
   const pc = (name, seconds, more = {}, then = '') => ({ name, covers: ['src/A*'], run: `[IO.File]::WriteAllText("${lab}/ev-$([DateTime]::UtcNow.Ticks)-$PID.txt", "${name} on $env:CLAUDE_CODE_SESSION_ID"); ${then}; Start-Sleep ${seconds}`, ...more })
   if (only === 'pcs') {
-  const many = [pc('one', 4), pc('two', 4), pc('three', 4), pc('four', 1), pc('long', 9)]
+  const many = [pc('one', 10), pc('two', 10), pc('three', 10), pc('four', 3), pc('long', 22)]   // enough work that a third PC, asked for 10 s after the second, still finds some
   const alone = go(3, ...many)
   check('a project alone gets every test PC', alone.code === 0 && new Set(said(/^ev/).map(t => t.split(' on ')[1])).size === 3, [alone, said(/^ev/)])
   check('and gives them all back', !files(/^in-use/).length, files(/^in-use/))

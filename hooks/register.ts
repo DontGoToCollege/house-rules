@@ -4,7 +4,7 @@ import { idFiles } from './id-files.ts'
 import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
-import { WAIT_NUDGE, WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'
+import { WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -255,8 +255,6 @@ async function refresh($: EngineInterface) {
 }
 
 // --- waiting on another chat: what counts as asking, and the rule itself, are in wait-rule.ts ---
-let waitAsked = false
-let watcherArmed = false
 
 // The app sends session reports and CI events in as if typed (origin 'sdk'): only text outside these blocks is the owner's.
 const INJECTED = /<(system-reminder|side-sessions-event|ci-monitor-event)>[\s\S]*?<\/\1>/g
@@ -702,7 +700,6 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     noteTool(e)
     subCount(e.tool, e.agentId)
-    if (waitAsked && (e.tool === 'Monitor' || ((e.tool === 'Bash' || e.tool === 'PowerShell') && (e as { run_in_background?: unknown }).run_in_background === true))) watcherArmed = true
     if (COMPUTER_USE.test(e.tool) && !(await isAway($))) return { deny: INPUT_DENY }
     if (e.agentId) agentCalls.set(e.agentId, (agentCalls.get(e.agentId) ?? 0) + 1)
     const lane = e.agentId ? await laneOf($, e.agentId) : undefined
@@ -718,7 +715,6 @@ export const register: Register = on => {
       const ran = await next(e)
       const answers = [...JSON.stringify(ran).matchAll(/=\\"([^"\\]*)\\"/g)].map(m => m[1]).join('. ')
       if (!asksToWait(answers)) return ran
-      waitAsked = true; watcherArmed = false
       return { ...ran, context: [...(ran.context ?? []), WAIT_RULE] }
     }
     if (e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') {
@@ -762,7 +758,6 @@ export const register: Register = on => {
     if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && ((typed.match(LIST_LINE)?.length ?? 0) >= 3 || /\bswarm/i.test(typed)))
       e = { ...e, context: [...(e.context ?? []), LIST_NUDGE] }
     if (!e.command && !e.isMeta && HUMAN.includes(e.origin.kind) && asksToWait(typed)) {
-      waitAsked = true; watcherArmed = false
       e = { ...e, context: [...(e.context ?? []), WAIT_RULE] }
     }
     if (projectNudged || e.command || e.isMeta || !HUMAN.includes(e.origin.kind)) return next(e)
@@ -797,10 +792,6 @@ export const register: Register = on => {
     if (e.agentId) liveLanes.delete(e.agentId)
     if (loop) attribute($, loop, e.agentId).catch(() => {})
     if (e.agentId && e.reason === 'answer') noteReview($, e.agentId).catch(() => {})
-    if (e.agentId === undefined && waitAsked) {
-      if (!watcherArmed) void $.prompt.submit({ text: WAIT_NUDGE }).catch(() => {})   // once: the next human prompt starts over
-      waitAsked = false
-    }
     refresh($).catch(() => {})
     if (home) syncChats($).catch(() => {})
     return ran
