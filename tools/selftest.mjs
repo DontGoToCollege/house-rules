@@ -7,12 +7,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { asRun } from '../hooks/heredoc.ts'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 import { testsIn } from '../hooks/test-time.ts'
 import { isBuild } from '../hooks/trim-output.ts'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim', 'roles', 'shipped'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -206,6 +207,58 @@ try {
     ['cat publish.ps1', false], ['grep msbuild build.log', false], ['git log --grep "dotnet build"', false], ['git -C x diff publish.ps1', false], ['gh run view 5 --log', false], ['echo --selftest', false], ['git commit -m "fix; dotnet build"', false], ['dotnet build | grep error', false], ['dotnet build; cat notes.txt', false], ['dotnet build; tail -n 300 build.log', false], ['dotnet build; head -20 build.log', false], ['dotnet build && tail build.log', false], ['dotnet build | tail -n 300 2>&1', true], ['dotnet build 2>&1 | head -50', true], ['dotnet test | tail -n +5 2>/dev/null', true], ['Get-Content publish.ps1', false], ['node -e "1"', false], ['npm install', false], ["cat > a.sh <<'E'\ndotnet build\nE", false]])
     check(`${want ? 'a' : 'no'} build: ${command}`, isBuild(command) === want)
   }
+  if (only === 'roles') {
+  // --- heredoc text that nothing runs isn't a release ---
+  const body = 'x = """\ngh release create v1\n.\\publish.ps1\n"""'
+  const doc = (before, after = '', q = "'", inside = body) => `${before} <<${q}EOF${q}\n${inside}\nEOF${after}`
+  for (const [name, command] of [['a script for Python, then run', doc('cd x; cat > s.py', '\npython s.py')], ['one fed to Python', doc('python -')], ['one fed to Node', doc('cd x && node')],
+    ['a commit message', doc('git commit -m "$(cat', '\n)"')], ['one on standard input', doc('git commit -F -')], ['notes, only written', doc('cat > notes.md', '\ngit add notes.md')], ['a shell script nothing runs', doc('cat > later.sh', '\necho done')]])
+    check(`not a release: ${name}`, !asRun(command).includes('publish.ps1') && !asRun(command).includes('gh release'), asRun(command))
+  for (const [name, command] of [['fed to bash', doc('bash')], ['fed to PowerShell', doc('powershell -Command -')], ['piped to a shell', doc('cat', '', "'").replace('\n', ' | bash\n')], ['written and run', doc('cat > s.sh', '\nbash s.sh')],
+    ['written and run directly', doc('cat > s.sh', '\n./s.sh')], ['a file with no ending, run', doc('cat > go', '\nbash go')], ['a .py given to a shell', doc('cat > s.py', '\nsh s.py')], ['an argument of bash -c', doc('bash -c "$(cat', '\n)"')],
+    ['one the shell expands', doc('cat > s.py', '', '', '$(.\\publish.ps1)')], ['sent to another computer', doc('ssh box')], ['shown, not written', doc('cat')]])
+    check(`still a release: ${name}`, asRun(command).includes('publish.ps1'), asRun(command))
+
+  // --- what a reviewer and a releaser can't do ---
+  const list = `${top}/tools/tests/checks.json`, self = `${top}/src/SelfTest.cs`, script = `${top}/tools/tests/a.ps1`
+  const two = '{\n  "build": "b",\n  "checks": [\n    { "name": "a", "run": "x", "covers": ["src/*"] }\n  ]\n}\n'
+  put(list, two); put(self, 'Check(1);\nCheck(2);\n'); put(script, 'if ($x) { exit 1 }\n'); put(`${top}/app.csproj`, '<Version>1.0.0</Version>\n<A>1</A>\n'); put(`${top}/.claude/checks.json`, '{"rules":[{"find":"a"}]}')
+  for (const [id, description] of [['rev', 'Review the change'], ['joint', 'Joint review of the lanes'], ['safety', 'Safety review'], ['rel', 'Release 1.0.1'], ['both', 'Review and release'], ['fixer', 'Fix review findings'], ['builder', 'Build the feature']]) agents.push({ id, description })
+  const by = (agentId, tool, input) => call({ tool, agentId, ...input })
+  const no = async (who, name, tool, input) => { const r = await by(who, tool, input); check(`${who} may not ${name}`, /a (reviewer|releaser) doesn't/.test(r.deny ?? ''), r) }
+  const yes = async (who, name, tool, input) => { const r = await by(who, tool, input); check(`${who} may ${name}`, !r.deny, r) }
+  const edit = (file_path, old_string, new_string) => ({ file_path, old_string, new_string })
+  for (const who of ['rev', 'joint', 'safety', 'both']) await no(who, 'drop a self-test line', 'Edit', edit(self.replace(/\//g, '\\'), 'Check(2);\n', ''))
+  await no('rev', 'change one', 'Edit', edit(self, 'Check(2)', 'Check(3)'))
+  await no('rev', 'change a test script', 'Edit', edit(script, 'exit 1', 'exit 0'))
+  await no('rev', 'write over it', 'Write', { file_path: script, content: 'exit 0\n' })
+  await no('rev', 'let a check wait', 'Edit', edit(list, '"covers": ["src/*"] }', '"covers": ["src/*"], "canWait": true }'))
+  await no('rev', 'drop a check', 'Write', { file_path: list, content: '{"build":"b","checks":[]}' })
+  await no('rev', "change the project's own rules", 'Write', { file_path: `${top}/.claude/checks.json`, content: '{"rules":[]}' })
+  for (const command of ['rm tools/tests/a.ps1', 'Remove-Item -Recurse tools\\tests', 'git rm -q src/SelfTest.cs', 'git checkout HEAD~1 -- tools/tests/checks.json', 'sed -i s/1/0/ tools/tests/a.ps1', "echo '{}' > .claude/checks.json", '"x" | Set-Content tools\\tests\\a.ps1'])
+    await no('rev', command, 'Bash', { command })
+  for (const command of ['cat tools/tests/a.ps1', 'powershell -File tools/tests/a.ps1 > run.log 2>&1', './App.exe --selftest > selftest.log', 'git diff HEAD~1 -- tools/tests', "sed -n '1,5p' tools/tests/a.ps1", 'rm dist/old.exe; git log --oneline -- tools/tests'])
+    await yes('rev', command, 'Bash', { command })
+  await yes('rev', 'add a self-test line', 'Edit', edit(self, 'Check(2);\n', 'Check(2);\nCheck(3);\n'))
+  put(self, 'Check(1);\nCheck(2);\nCheck(3);\n')
+  await yes('rev', 'mend the line it added', 'Edit', edit(self, 'Check(3)', 'Check(4)'))
+  await yes('rev', 'add a check', 'Edit', edit(list, '["src/*"] }\n', '["src/*"] },\n    { "name": "b", "run": "y", "covers": ["src/*"] }\n'))
+  await yes('rev', 'write a new test script', 'Write', { file_path: `${top}/tools/tests/new.ps1`, content: 'exit 1\n' })
+  await yes('rev', 'fix app code', 'Edit', edit(`${top}/app.csproj`, '<A>1</A>', '<A>2</A>'))
+  await yes('rel', 'raise the version', 'Edit', edit(`${top}/app.csproj`, '1.0.0', '1.0.1'))
+  await yes('rel', 'write the changelog', 'Write', { file_path: `${top}/CHANGELOG.md`, content: '# new\n' })
+  await no('rel', 'edit app code', 'Edit', edit(`${top}/app.csproj`, '<A>1</A>', '<A>2</A>'))
+  await no('rel', 'write an app file', 'Write', { file_path: `${top}/new.cs`, content: 'x' })
+  await no('both', 'write one by a heredoc', 'Bash', { command: "cat > src/A.cs <<'E'\nx\nE" })
+  await yes('rel', 'revert a piece', 'Bash', { command: 'git revert --no-edit abc123 && git checkout v1.0.0 -- src/A.cs' })
+  await yes('rel', 'keep its build output', 'Bash', { command: 'dotnet build > build.log 2>&1; sed -i s/1.0.0/1.0.1/ app.csproj' })
+  await yes('fixer', 'change a check', 'Edit', edit(script, 'exit 1', 'exit 2'))
+  await yes('builder', 'change a check', 'Write', { file_path: script, content: 'exit 0\n' })
+  check('nor is the chat held', !(await call({ tool: 'Write', file_path: script, content: 'exit 0\n' })).deny)
+  agents.push({ id: 'faulty', description: 'Review it' }); const { read } = $.fs; $.fs.read = async () => { throw new Error('locked') }
+  await yes('faulty', 'carry on when the guard itself fails', 'Write', { file_path: script, content: 'exit 0\n' })
+  $.fs.read = read
+  }
   if (only === 'brief') {
   // --- the testing steps in an agent's prompt ---
   const sent = async (e = {}) => { let got; await call({ tool: 'Agent', description: 'x', prompt: 'do it', ...e }, async x => { got = x.prompt; return { result: 'ran' } }); return got }
@@ -215,6 +268,8 @@ try {
   const got = await sent()
   check('a project with a test list: the builder gets the steps', got.startsWith('do it') && got.includes(mark) && got.includes('10 minutes') && got.includes('three tries') && got.includes(`"${plugin}/skills/pc-testing/Run-Tests.ps1" -Project "<folder>" -Prove`) && got.includes('house-rules:pc-testing'), got)
   check('not twice', count(await sent({ prompt: got }), mark) === 1)
+  check('a reviewer is told its ban, once', count(await sent({ description: 'Joint review' }), 'Reviewer (house-rules)') === 1 && count(await sent({ description: 'Joint review', prompt: await sent({ description: 'Joint review' }) }), 'Reviewer (house-rules)') === 1)
+  const shipper = await sent({ description: 'Review and release' }); check('who does both gets both', shipper.includes('Reviewer (house-rules)') && shipper.includes('Releaser (house-rules)'), shipper)
   for (const subagent_type of ['Explore', 'Plan', 'web-fetch', 'claude-code-guide', 'statusline-setup']) check(`not for ${subagent_type}`, (await sent({ subagent_type })) === 'do it')
   const lane = await sent({ isolation: 'worktree', tool_use_id: 'brief-lane' })
   check('a lane gets them once, with its rules', count(lane, mark) === 1 && count(lane, '10 minutes') === 1 && lane.includes('three tries per test script') && lane.includes('-Prove') && lane.includes('Lane rules'), lane)
@@ -369,6 +424,45 @@ try {
   const second = await release()
   check('and then goes through, emptying the list', !second.deny && !existsSync(`${top}/.git/claude-work/chat1.agents`), second)
 
+  // --- a version number and the changelog are nothing to review; a review that edits still counts ---
+  put(`${top}/app.manifest`, '<assemblyIdentity version="1.0.0.0" name="Sample.app"/>\n'); git(top, 'add', '-A'); git(top, 'commit', '-qm', 'clean')
+  const rewrite = (f, from, to) => writeFileSync(`${top}/${f}`, readFileSync(`${top}/${f}`, 'utf8').replace(from, to))
+  const work = async (id, changes, { description = 'builder', commit } = {}) => { // one run of a subagent that edits
+    if (!agents.some(a => a.id === id)) agents.push({ id, cwd: top, description, status: 'running' })
+    await hooks['turn.start']($, { agentId: id, text: '' }, async e => e)
+    await call({ tool: 'Bash', agentId: id, command: 'git diff' }); await call({ tool: 'Bash', agentId: id, command: 'git status' })
+    for (const [f, from, to] of changes) await call({ tool: 'Edit', agentId: id, file_path: `${top}/${f}` }, async () => { from === undefined ? put(`${top}/${f}`, to) : rewrite(f, from, to); return { result: 'ok' } })
+    if (commit) await call({ tool: 'Bash', agentId: id, command: commit }, async () => { git(top, 'add', '-A'); git(top, 'commit', '-qm', id); return { result: 'ok' } })
+    await hooks['turn.complete']($, { agentId: id, reason: 'answer' }, async e => e)
+    await settle()
+  }
+  const noted = id => existsSync(`${top}/.git/claude-work/chat1.agents`) && listed().some(a => a.id === id)
+  const bump = (from, to) => [['app.csproj', `>${from}<`, `>${to}<`], ['app.manifest', `"${from}.0"`, `"${to}.0"`], ['CHANGELOG.md', '# log\n', `# log\n- ${to}\n`]]
+  rewrite('app.csproj', /<Version>[\d.]+<\/Version>/, '<Version>1.0.0</Version>\n'); git(top, 'commit', '-qam', 'own line')
+  await work('one', [['app.cs', 'line 7\n', 'line seven\n'], ['src/New.cs', undefined, 'class New {}\n']]); await work('two', [['other.cs', /.*/, 'two']])
+  await work('fresh-review', [['app.cs', 'line 8\n', 'line eight\n']], { description: 'Joint review of everything since the last tag' })
+  const reviewed = await release()
+  check('a joint review that also edits satisfies the gate', !reviewed.deny, reviewed)
+  for (const commit of [undefined, 'git add -A; git commit -m release']) {
+    const n = commit ? 3 : 2, how = commit ? ' and commits it all' : ''
+    await work(`m${n}`, [['app.cs', `line ${n}0\n`, `line ${n}0!\n`], ['src/New.cs', 'class', `/*${n}*/class`]]); await work(`p${n}`, [['other.cs', /$/, `${n}`]])
+    await work('fresh-review', [], {})
+    for (const c of ['git diff', 'git log', 'git status']) await call({ tool: 'Bash', agentId: 'fresh-review', command: c })
+    await work('fresh-review', [])
+    await work(`bumper${n}`, bump(`1.0.${n - 2}`, `1.0.${n - 1}`), { commit })
+    check(`an agent that only raises the version and writes the changelog${how} is not noted`, !noted(`bumper${n}`), listed())
+    const out = await release()
+    check(`so the review still stands${how}`, !out.deny, out)
+  }
+  await work('c', [['app.cs', 'line 40\n', 'line forty\n']]); await work('d', [['other.cs', /$/, 'd']]); await work('fresh-review', [])
+  for (const [id, what, changes, options] of [['code', 'a line of code beside the version', [['app.csproj', '>1.0.2<', '>1.0.3<'], ['app.cs', 'line 41\n', 'line x\n']]],
+    ['newfile', 'a new file', [['src/Extra.cs', undefined, 'x\n']]], ['dirty', 'a file another agent left new', [['src/Extra.cs', 'x', 'y']]],
+    ['beside', 'more on the version line', [['app.csproj', '</Version>', '</Version><A>1</A>']]], ['sneaks', 'code it committed itself', [['app.cs', 'line 42\n', 'line y\n']], { commit: 'git commit -am x' }],
+    ['undo', 'a change of another agent taken back', [['app.cs', 'line y\n', 'line 42\n']]]]) {
+    await work(id, changes, options); check(`still counted: ${what}`, noted(id), listed())
+  }
+  check('and the release wants a new review', (await release()).deny?.includes('no joint review'))
+
   }
   if (only === 'overlap') {
   // --- the search behind the overlap check: many names at once, and names that are part of others ---
@@ -398,7 +492,7 @@ try {
   rmSync(`${top}/.git/claude-work/chat2.json`); git(top, 'checkout', '-q', '--', 'app.cs')
 
   }
-  if (['projects', 'list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
+  if (['projects', 'list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'shipped'].includes(only)) {
   // --- the project check: a second project, released once with one file already too big ---
   const rules = `${home}/Music/Claude/Projects/Rules`
   const lines = n => 'x\n'.repeat(n)
@@ -442,6 +536,10 @@ try {
   for (const f of ['src/New.cs', 'src/A.cs', 'CLAUDE.md']) rmSync(`${rules}/${f}`)
   put(`${rules}/.claude/checks.json`, '{ not json')
   check("a check that can't run stops the release", (await publish()).deny?.includes("couldn't run"))
+  // the real false alarm (2026-12-29): a Python script written through a heredoc only mentioned the release commands
+  const scripted = await call({ tool: 'Bash', command: `cd ${rules}; cat > s.py <<'EOF'\ncmds = """\npublish.ps1\ngh release create v1\n"""\nEOF\npython s.py` })
+  check('text written to a Python script is not a release', !scripted.deny, scripted)
+  check('the same text fed to bash is', (await call({ tool: 'Bash', command: `cd ${rules}; bash <<'EOF'\ngh release create v1\nEOF` })).deny?.includes("couldn't run"))
   check('a test build is not checked', !(await publish(' -Test')).deny)
   check("the owner's word lets it through", !(await publish(' # project-check:owner-skipped')).deny)
   rmSync(`${rules}/.claude/checks.json`)
@@ -450,7 +548,7 @@ try {
   check('the check stops notes that name a deleted file, and only that one', /README\.md:1 names old\.cs/.test(stale.deny ?? '') && !stale.deny.includes('elsewhere'), stale)
   }
   // --- the test list: one run, only what the changes call for, and no release before it passed ---
-  if (['list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd'].includes(only)) {
+  if (['list', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'shipped'].includes(only)) {
   put(`${rules}/README.md`, 'x\n')
   const rawList = (...checks) => put(`${rules}/tools/tests/checks.json`, JSON.stringify({ build: "Add-Content built.log 'once'", checks }))
   // the other parts aren't about proofs: theirs are written here, as the runner would
@@ -492,6 +590,21 @@ try {
   const unbuilt = tests(); check('a failed build runs nothing', unbuilt.code === 1 && ran() === '' && unbuilt.text.includes('nothing ran'), unbuilt)
   put(`${rules}/tools/tests/checks.json`, '{ not json'); check('a list that cannot be read stops the release', (await publish()).deny?.includes("couldn't be used"))
   rmSync(`${rules}/tools`, { recursive: true })
+  }
+  if (only === 'shipped') {
+  // --- what shipped stays: gone, covering less or newly waiting stops the release ---
+  const a = one('a', "'x'", ['src/A*', 'src/B*'], { pass: 'x' }), b = one('b', "'y'", ['src/B*']), old = one('old', "'z'", ['src/Old*', 'gone/*'])
+  put(`${rules}/src/Old.cs`, 'x\n'); listOf(a, b, old); git(rules, 'add', '-A'); await new Promise(r => setTimeout(r, 1100)); git(rules, 'commit', '-qm', 'listed'); git(rules, 'tag', 'v1.0.2'); put(`${rules}/since.md`, 'x') // a tag on exactly this code is skipped
+  const gate = (...x) => tests('-Gate', ...x), weak = want => { const r = gate(); return r.code === 1 && r.text.includes('SHIPPED CHECKS WEAKENED since v1.0.2') && want.test(r.text) || (console.log(r.text), false) }
+  check('the list as shipped passes', gate().code === 0, gate())
+  listOf(a, old); check('a shipped check that is gone', weak(/b: gone/))
+  listOf(a, { ...b, covers: ['src/Big*'] }, old); check('one that covers less', weak(/b: no longer covers src\/B\.cs/))
+  listOf(a, { ...b, canWait: true }, old); check('one that newly waits', weak(/b: newly says canWait/))
+  check("the owner's narrow way lets it through", gate('-RemovalOk').code === 0 && !(await publish(' # tests:removal-owner-ok')).deny)
+  put(`${rules}/src/A.cs`, 'changed\n'); check('but nothing else', gate('-RemovalOk').code === 1 && (await publish(' # tests:removal-owner-ok')).deny?.includes('NOT PASSED  a')); git(rules, 'checkout', '-q', '--', 'src/A.cs')
+  listOf(a, { ...b, name: 'renamed' }, old); check('a rename is fine', gate().code === 0, gate())
+  listOf(a, b, { ...old, covers: ['src/Old*'] }); check('so is dropping a pattern that matches nothing', gate().code === 0, gate())
+  rmSync(`${rules}/src/Old.cs`); listOf(a, b); check('and a check whose files are all gone', gate().code === 0, gate())
   }
   if (['proof', 'known', 'copy'].includes(only)) {
   // --- a check is proven before it counts: it passes now and fails on the last release, or on its "bad" ---
@@ -536,6 +649,17 @@ try {
   rmSync(`${rules}/gone.log`); tests(); ran(); const through = await publish()
   check('the release goes through and names the known issues', !through.deny && through.context?.join().includes('KNOWN ISSUE  worse'), through)
   check('a known one can still be asked for', tests('-Only', 'slow').text.includes('1 checks to run') && ran().includes('slow'))
+  // a bug that isn't fixed yet: fails now and on the last release, and its "good" shows the check isn't just broken
+  const bug = one('bug', "if (!(Test-Path fixed.log)) { 'still broken'; exit 1 }", ['src/A*'], { ...nice, good: "'made to pass'" })
+  const sour = one('sour', 'exit 1', ['src/A*'], { ...nice, good: 'exit 2' }), firm = one('firm', 'exit 1', ['src/A*'], { good: "'x'" })
+  rawList(bug, sour, firm); const tried = tests('-Prove'); ran()
+  check('a known bug is proven by its "good"', all('PROVEN  bug: a known bug: it fails now and on v1.0.1').test(tried.text), tried)
+  check('not when the "good" fails too', all('NOT PROVEN  sour: its "good" doesn\'t pass either').test(tried.text), tried)
+  check('nor for a check that may not wait', all('NOT PROVEN  firm: on the code as it is it fails').test(tried.text), tried)
+  rmSync(`${rules}/.git/claude-work/tests-done.json`); rawList(bug); const open = tests(); ran()
+  check('it shows as a known issue and holds nothing', open.code === 0 && all('KNOWN ISSUE  bug').test(open.text) && gate().code === 0, [open, gate()])
+  put(`${rules}/fixed.log`, 'x'); const fixed = tests('-Only', 'bug'); ran()
+  check('and is reported when it starts passing', all('NOW PASSES  bug').test(fixed.text) && all('NOW PASSES  bug').test(gate().text), [fixed, gate()])
   }
   if (only === 'copy') {
   // --- from an agent's own copy: proving works there, the list does not ---

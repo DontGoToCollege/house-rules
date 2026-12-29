@@ -10,10 +10,10 @@ export async function agentsOf($: EngineInterface, shared: string, sid: string):
   return list.map(a => typeof a === 'string' ? { id: a, at: 0 } : a) // plain ids before 0.10.0
 }
 
-export async function noteAgent($: EngineInterface, shared: string, sid: string, id: string, copy?: string) {
+export async function noteAgent($: EngineInterface, shared: string, sid: string, id: string, copy?: string, at = Date.now()) {
   const list = await agentsOf($, shared, sid)
   const old = list.find(a => a.id === id) // running again keeps the held mark, and the copy it was held for
-  await $.fs.write(`${shared}/${sid}.agents`, JSON.stringify([...list.filter(a => a.id !== id), { id, at: Date.now(), copy: copy ?? old?.copy, held: old?.held }]))
+  await $.fs.write(`${shared}/${sid}.agents`, JSON.stringify([...list.filter(a => a.id !== id), { id, at, copy: copy ?? old?.copy, held: old?.held }]))
 }
 
 // The time a joint review has to be newer than, 0 when this release needs none. A lane that is still held over isn't in the

@@ -1,4 +1,5 @@
 import type { EngineInterface, ToolCallInput } from 'claude-code'
+import { roleBrief } from './role-guard.ts'
 
 // --- what house-rules writes into an agent's prompt, so it doesn't depend on the chat remembering to ---
 
@@ -18,8 +19,10 @@ const READ_ONLY = ['Explore', 'Plan', 'web-fetch', 'claude-code-guide', 'statusl
 const MARK = '--- Testing (added by house-rules) ---'
 const slashes = (p: string) => p.replace(/\\+/g, '/').replace(/\/+/g, '/')
 
-/** The Agent call, its prompt ending in the testing steps when the project the agent works on has a test list. */
+/** The Agent call, its prompt ending in what a reviewer or releaser is barred from, and in the testing steps when the project the agent works on has a test list. */
 export async function testBrief($: EngineInterface, e: ToolCallInput, home: string | undefined): Promise<ToolCallInput> {
+  const ban = roleBrief((e as { description?: string }).description ?? ''), text = (e as { prompt?: string }).prompt ?? ''
+  if (ban && !text.includes(ban)) e = { ...e, prompt: `${text}\n\n${ban}` } as ToolCallInput
   const a = e as ToolCallInput & { prompt?: string; subagent_type?: string; isolation?: string }
   const prompt = a.prompt ?? '', lane = a.isolation === 'worktree'
   if (READ_ONLY.includes(a.subagent_type ?? '') || prompt.includes(MARK)) return e

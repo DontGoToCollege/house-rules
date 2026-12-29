@@ -115,9 +115,9 @@ export async function testLaunch($: EngineInterface, command: string, cwd: strin
   const list = command.match(TEST_LIST)
   if (list && !/\s-(List|Gate)\b/i.test(command)) {
     const project = slashes(list[1] ?? list[2] ?? list[3])
-    const { checks = [] } = JSON.parse(String(await $.fs.read(`${project}/tools/tests/checks.json`).catch(() => '{}')).replace(/^\uFEFF/, '')) as { checks?: { name: string; run: string | string[] }[] }
+    const { checks = [] } = JSON.parse(String(await $.fs.read(`${project}/tools/tests/checks.json`).catch(() => '{}')).replace(/^\uFEFF/, '')) as { checks?: { name: string; run: string | string[]; bad?: string | string[]; good?: string | string[] }[] }
     for (const c of checks) {
-      const no = await testLaunch($, [c.run].flat().join('\n'), project, projects, true, true)
+      const no = await testLaunch($, [c.run, c.bad ?? [], c.good ?? []].flat().join('\n'), project, projects, true, true)
       if (no) return `The check "${c.name}" in ${project}/tools/tests/checks.json: ${no}`
     }
   }

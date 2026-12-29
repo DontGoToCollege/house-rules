@@ -4,7 +4,7 @@ import { idFiles } from './id-files.ts'
 import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
 import { testLaunch } from './test-launch.ts'
-import { WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'
+import { WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'; import { asRun } from './heredoc.ts'; import { roleGuard } from './role-guard.ts'; import { bumpOnly, fnv, parseDiff, type Dirty, type Hunk } from './diff.ts'
 
 // --- what a push may not carry -------------------------------------------
 const LEAKS: [string, RegExp][] = [
@@ -274,43 +274,16 @@ const COMMON = 5     // an identifier in more files than this is everyday code (
 const WHOLE = 1e9    // end line of a new or binary file: all of it
 const LEDGER_MS = 7 * 24 * 3600 * 1000
 const EDITS = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit']
-type Hunk = { start: number; end: number; hash: string }
 type Change = { hunks: Hunk[]; ids: string[]; at: number }
 type Files = Record<string, Change>
 type Ledger = { session: string; title?: string; updated: number; files: Files }
-type Dirty = Map<string, { hash: string; hunks: (Hunk & { text: string })[] }>
 type Repo = { top: string; work: string; shared: string }
-type Loop = { paths: Set<string>; commands: string[]; ready: Promise<{ repo: Repo; before: Dirty } | undefined> }
+type Loop = { paths: Set<string>; commands: string[]; ready: Promise<{ repo: Repo; before: Dirty; head?: string } | undefined> }
 const loops = new Map<string, Loop>()
 let ledgerLock: Promise<void> = Promise.resolve()
 let firstPrompt = ''
 
 const lower = (p: string) => winPath(p.replace(/\\/g, '/')).toLowerCase()
-function fnv(s: string) {
-  let h = 0x811c9dc5
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
-  return (h >>> 0).toString(16)
-}
-
-// `git diff -U0` → per file, its hunks: new-side lines, the +/- text and its hash (line numbers left out, so a hunk keeps its hash when lines above it move).
-function parseDiff(diff: string) {
-  const files = new Map<string, (Hunk & { text: string })[]>()
-  let from = '', file = '', hunk: (Hunk & { text: string }) | undefined
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git ')) { hunk = undefined; continue }
-    if (!hunk && line.startsWith('--- ')) { from = line.slice(4).replace(/^a\//, ''); continue }
-    if (!hunk && line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? from : line.slice(6); files.set(file, []); continue }
-    const m = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/)
-    if (m) {
-      const c = Math.max(1, Number(m[1])), d = m[2] === undefined ? 1 : Number(m[2])
-      hunk = { start: c, end: d ? c + d - 1 : c, hash: '', text: '' }
-      files.get(file)?.push(hunk)
-    } else if (hunk && (line[0] === '+' || line[0] === '-')) hunk.text += line + '\n'
-  }
-  for (const hunks of files.values()) for (const h of hunks) h.hash = fnv(h.text)
-  return files
-}
-
 // Words that look like code: CamelCase, snake_case, dotted names, and quoted string ids.
 function idsOf(text: string) {
   const out = new Set<string>()
@@ -425,16 +398,17 @@ function noteTool(e: { tool: string; agentId?: string }) {
 
 async function baseline($: EngineInterface) {
   const repo = await projectRepo($, await $.session.cwd())
+  const head = repo && await git($, repo.top, 'rev-parse', 'HEAD')
   const before = repo && await snapshot($, repo.top)
-  return repo && before ? { repo, before } : undefined
+  return repo && before ? { repo, before, head } : undefined
 }
 
 // End of a turn: this turn's changes to files it touched go in this chat's ledger; stale entries and ledgers go.
-async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
+async function attribute($: EngineInterface, loop: Loop, agentId?: string, at?: number) {
   if (!loop.paths.size && !loop.commands.length) return
   const base = await loop.ready
   if (!base) return
-  const { repo, before } = base
+  const { repo, before, head } = base
   const prev = ledgerLock
   let release = () => {}
   ledgerLock = new Promise(r => { release = r })
@@ -450,7 +424,10 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string) {
     const changed = [...now].filter(([f, d]) => before.get(f)?.hash !== d.hash && touched(f))
     const sid = await $.session.id()
     const copy = agentId ? laneCopies.get(agentId) : undefined // a lane changes its own copy, nothing in this folder's own diff
-    if (agentId && (copy || changed.length || [...loop.paths].some(p => p.startsWith(`${top}/`)))) await noteAgent($, repo.shared, sid, agentId, copy)
+    const edited = [...loop.paths].filter(p => p.startsWith(`${top}/`)).map(p => p.slice(top.length + 1))
+    const bump = () => git($, repo.top, '-c', 'core.quotePath=false', 'diff', head!, '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/')
+      .then(since => bumpOnly($, repo.top, before, since, now, touched, edited)).catch(() => false) // can't tell: it counts
+    if (agentId && (copy || ((changed.length || edited.length) && !(head && await bump())))) await noteAgent($, repo.shared, sid, agentId, copy, at)
     if (!changed.length) return
     const file = `${repo.work}/${sid}.json`
     const all = await readLedgers($, repo.work)
@@ -573,7 +550,7 @@ async function laneGuard($: EngineInterface, e: ToolCallInput, copy: string) {
   }
   if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return undefined
   const command = String(a.command ?? '').replace(/[\\`]\r?\n/g, ' ')
-  if (PUBLISH.test(command) || PUSH.test(command) || GH_CHANGE.test(command)) return no(`never pushes, publishes or releases: the main chat ships every lane together.`)
+  if (PUBLISH.test(e.tool === 'Bash' ? asRun(command) : command) || PUSH.test(command) || GH_CHANGE.test(command)) return no(`never pushes, publishes or releases: the main chat ships every lane together.`)
   if (/\bgit\b(\s+-C\s+("[^"]+"|'[^']+'|\S+))?\s+(stash|worktree|tag)\b/.test(command)) return no(`doesn't use git stash, worktree or tag: every copy shares them. Commit in your copy instead.`)
   if (/\btaskkill\b[^;&|\n]*\/im\b|\bStop-Process\b[^;&|\n]*-(Process)?Name\b|\bGet-Process\b[^;&\n]*\|\s*(Stop-Process|kill)\b|\bp?killall\b|\bpkill\b|\bbuild-server\s+shutdown\b/i.test(command))
     return no(`stops programs only by process ID: by name it would also close the owner's copy and the other lanes'.`)
@@ -587,12 +564,12 @@ async function laneGuard($: EngineInterface, e: ToolCallInput, copy: string) {
 // Join-Lanes.ps1), and, after two or more or a lane held from an earlier release, a "Joint review" subagent that ran since (<session>.review).
 const REVIEW_SKIP = 'joint-review:owner-skipped'
 const REVIEW_CALLS = 3 // a review that read nothing isn't one
-async function noteReview($: EngineInterface, agentId: string) {
+async function noteReview($: EngineInterface, agentId: string, at: number) {
   const calls = agentCalls.get(agentId) ?? 0
   const agent = (await $.agent.list()).find(a => a.id === agentId)
   if (calls < REVIEW_CALLS || !/\bjoint review\b/i.test(agent?.description ?? '')) return
   const repo = await projectRepo($, await $.session.cwd())
-  if (repo) await $.fs.write(`${repo.shared}/${await $.session.id()}.review`, String(Date.now()))
+  if (repo) await $.fs.write(`${repo.shared}/${await $.session.id()}.review`, String(at))
 }
 
 async function reviewGate($: EngineInterface, command: string): Promise<{ deny?: string; done?: () => Promise<void> }> {
@@ -703,10 +680,8 @@ export const register: Register = on => {
     if (COMPUTER_USE.test(e.tool) && !(await isAway($))) return { deny: INPUT_DENY }
     if (e.agentId) agentCalls.set(e.agentId, (agentCalls.get(e.agentId) ?? 0) + 1)
     const lane = e.agentId ? await laneOf($, e.agentId) : undefined
-    if (lane) {
-      const reason = await laneGuard($, e, lane)
-      if (reason) return { deny: reason }
-    }
+    const barred = (await roleGuard($, e)) ?? (lane ? await laneGuard($, e, lane) : undefined)
+    if (barred) return { deny: barred }
     if (e.tool === 'Agent' || e.tool === 'Task') e = await testBrief($, e, home).catch(() => e) as typeof e
     if (e.tool === 'Agent' && (e as { isolation?: unknown }).isolation === 'worktree') return startLane($, e, next)
     if (e.tool === 'SendMessage') return wakeLane($, e, next)
@@ -736,9 +711,10 @@ export const register: Register = on => {
       if (full) return { deny: full }
     }
     // a lane can't publish, and commits only in its own copy: the gates below are about the project folder
-    const gate = lane ? undefined : await overlapGate($, command)
-    const review = lane ? {} : await reviewGate($, command)
-    const rules = !lane && PUBLISH.test(command) ? await projectGate($, command, await pushDir($, command, PUBLISH)) : undefined
+    const acts = e.tool === 'Bash' ? asRun(command) : command // heredoc text nothing runs isn't a release
+    const gate = lane ? undefined : await overlapGate($, acts)
+    const review = lane ? {} : await reviewGate($, acts)
+    const rules = !lane && PUBLISH.test(acts) ? await projectGate($, acts, await pushDir($, acts, PUBLISH)) : undefined
     const denied = [gate && 'deny' in gate ? gate.deny : undefined, review.deny, rules && 'deny' in rules ? rules.deny : undefined].filter(Boolean)
     if (denied.length) return { deny: denied.join('\n\n') }
     running++
@@ -790,8 +766,9 @@ export const register: Register = on => {
     const loop = loops.get(e.agentId ?? '')
     loops.delete(e.agentId ?? '')
     if (e.agentId) liveLanes.delete(e.agentId)
-    if (loop) attribute($, loop, e.agentId).catch(() => {})
-    if (e.agentId && e.reason === 'answer') noteReview($, e.agentId).catch(() => {})
+    const at = Date.now() // one time for both: a review that edits is noted no later than its own review
+    if (loop) attribute($, loop, e.agentId, at).catch(() => {})
+    if (e.agentId && e.reason === 'answer') noteReview($, e.agentId, at).catch(() => {})
     refresh($).catch(() => {})
     if (home) syncChats($).catch(() => {})
     return ran
