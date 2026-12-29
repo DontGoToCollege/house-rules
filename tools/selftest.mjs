@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { asRun } from '../hooks/heredoc.ts'
 import { idFiles } from '../hooks/id-files.ts'
 import { register } from '../hooks/register.ts'
 import { testsIn } from '../hooks/test-time.ts'
 import { isBuild } from '../hooks/trim-output.ts'
+import { roles } from './selftest-roles.mjs'
 
 const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim', 'roles', 'shipped'], only = process.argv[2]
 if (!only) {
@@ -207,58 +207,7 @@ try {
     ['cat publish.ps1', false], ['grep msbuild build.log', false], ['git log --grep "dotnet build"', false], ['git -C x diff publish.ps1', false], ['gh run view 5 --log', false], ['echo --selftest', false], ['git commit -m "fix; dotnet build"', false], ['dotnet build | grep error', false], ['dotnet build; cat notes.txt', false], ['dotnet build; tail -n 300 build.log', false], ['dotnet build; head -20 build.log', false], ['dotnet build && tail build.log', false], ['dotnet build | tail -n 300 2>&1', true], ['dotnet build 2>&1 | head -50', true], ['dotnet test | tail -n +5 2>/dev/null', true], ['Get-Content publish.ps1', false], ['node -e "1"', false], ['npm install', false], ["cat > a.sh <<'E'\ndotnet build\nE", false]])
     check(`${want ? 'a' : 'no'} build: ${command}`, isBuild(command) === want)
   }
-  if (only === 'roles') {
-  // --- heredoc text that nothing runs isn't a release ---
-  const body = 'x = """\ngh release create v1\n.\\publish.ps1\n"""'
-  const doc = (before, after = '', q = "'", inside = body) => `${before} <<${q}EOF${q}\n${inside}\nEOF${after}`
-  for (const [name, command] of [['a script for Python, then run', doc('cd x; cat > s.py', '\npython s.py')], ['one fed to Python', doc('python -')], ['one fed to Node', doc('cd x && node')],
-    ['a commit message', doc('git commit -m "$(cat', '\n)"')], ['one on standard input', doc('git commit -F -')], ['notes, only written', doc('cat > notes.md', '\ngit add notes.md')], ['a shell script nothing runs', doc('cat > later.sh', '\necho done')]])
-    check(`not a release: ${name}`, !asRun(command).includes('publish.ps1') && !asRun(command).includes('gh release'), asRun(command))
-  for (const [name, command] of [['fed to bash', doc('bash')], ['fed to PowerShell', doc('powershell -Command -')], ['piped to a shell', doc('cat', '', "'").replace('\n', ' | bash\n')], ['written and run', doc('cat > s.sh', '\nbash s.sh')],
-    ['written and run directly', doc('cat > s.sh', '\n./s.sh')], ['a file with no ending, run', doc('cat > go', '\nbash go')], ['a .py given to a shell', doc('cat > s.py', '\nsh s.py')], ['an argument of bash -c', doc('bash -c "$(cat', '\n)"')],
-    ['one the shell expands', doc('cat > s.py', '', '', '$(.\\publish.ps1)')], ['sent to another computer', doc('ssh box')], ['shown, not written', doc('cat')]])
-    check(`still a release: ${name}`, asRun(command).includes('publish.ps1'), asRun(command))
-
-  // --- what a reviewer and a releaser can't do ---
-  const list = `${top}/tools/tests/checks.json`, self = `${top}/src/SelfTest.cs`, script = `${top}/tools/tests/a.ps1`
-  const two = '{\n  "build": "b",\n  "checks": [\n    { "name": "a", "run": "x", "covers": ["src/*"] }\n  ]\n}\n'
-  put(list, two); put(self, 'Check(1);\nCheck(2);\n'); put(script, 'if ($x) { exit 1 }\n'); put(`${top}/app.csproj`, '<Version>1.0.0</Version>\n<A>1</A>\n'); put(`${top}/.claude/checks.json`, '{"rules":[{"find":"a"}]}')
-  for (const [id, description] of [['rev', 'Review the change'], ['joint', 'Joint review of the lanes'], ['safety', 'Safety review'], ['rel', 'Release 1.0.1'], ['both', 'Review and release'], ['fixer', 'Fix review findings'], ['builder', 'Build the feature']]) agents.push({ id, description })
-  const by = (agentId, tool, input) => call({ tool, agentId, ...input })
-  const no = async (who, name, tool, input) => { const r = await by(who, tool, input); check(`${who} may not ${name}`, /a (reviewer|releaser) doesn't/.test(r.deny ?? ''), r) }
-  const yes = async (who, name, tool, input) => { const r = await by(who, tool, input); check(`${who} may ${name}`, !r.deny, r) }
-  const edit = (file_path, old_string, new_string) => ({ file_path, old_string, new_string })
-  for (const who of ['rev', 'joint', 'safety', 'both']) await no(who, 'drop a self-test line', 'Edit', edit(self.replace(/\//g, '\\'), 'Check(2);\n', ''))
-  await no('rev', 'change one', 'Edit', edit(self, 'Check(2)', 'Check(3)'))
-  await no('rev', 'change a test script', 'Edit', edit(script, 'exit 1', 'exit 0'))
-  await no('rev', 'write over it', 'Write', { file_path: script, content: 'exit 0\n' })
-  await no('rev', 'let a check wait', 'Edit', edit(list, '"covers": ["src/*"] }', '"covers": ["src/*"], "canWait": true }'))
-  await no('rev', 'drop a check', 'Write', { file_path: list, content: '{"build":"b","checks":[]}' })
-  await no('rev', "change the project's own rules", 'Write', { file_path: `${top}/.claude/checks.json`, content: '{"rules":[]}' })
-  for (const command of ['rm tools/tests/a.ps1', 'Remove-Item -Recurse tools\\tests', 'git rm -q src/SelfTest.cs', 'git checkout HEAD~1 -- tools/tests/checks.json', 'sed -i s/1/0/ tools/tests/a.ps1', "echo '{}' > .claude/checks.json", '"x" | Set-Content tools\\tests\\a.ps1'])
-    await no('rev', command, 'Bash', { command })
-  for (const command of ['cat tools/tests/a.ps1', 'powershell -File tools/tests/a.ps1 > run.log 2>&1', './App.exe --selftest > selftest.log', 'git diff HEAD~1 -- tools/tests', "sed -n '1,5p' tools/tests/a.ps1", 'rm dist/old.exe; git log --oneline -- tools/tests'])
-    await yes('rev', command, 'Bash', { command })
-  await yes('rev', 'add a self-test line', 'Edit', edit(self, 'Check(2);\n', 'Check(2);\nCheck(3);\n'))
-  put(self, 'Check(1);\nCheck(2);\nCheck(3);\n')
-  await yes('rev', 'mend the line it added', 'Edit', edit(self, 'Check(3)', 'Check(4)'))
-  await yes('rev', 'add a check', 'Edit', edit(list, '["src/*"] }\n', '["src/*"] },\n    { "name": "b", "run": "y", "covers": ["src/*"] }\n'))
-  await yes('rev', 'write a new test script', 'Write', { file_path: `${top}/tools/tests/new.ps1`, content: 'exit 1\n' })
-  await yes('rev', 'fix app code', 'Edit', edit(`${top}/app.csproj`, '<A>1</A>', '<A>2</A>'))
-  await yes('rel', 'raise the version', 'Edit', edit(`${top}/app.csproj`, '1.0.0', '1.0.1'))
-  await yes('rel', 'write the changelog', 'Write', { file_path: `${top}/CHANGELOG.md`, content: '# new\n' })
-  await no('rel', 'edit app code', 'Edit', edit(`${top}/app.csproj`, '<A>1</A>', '<A>2</A>'))
-  await no('rel', 'write an app file', 'Write', { file_path: `${top}/new.cs`, content: 'x' })
-  await no('both', 'write one by a heredoc', 'Bash', { command: "cat > src/A.cs <<'E'\nx\nE" })
-  await yes('rel', 'revert a piece', 'Bash', { command: 'git revert --no-edit abc123 && git checkout v1.0.0 -- src/A.cs' })
-  await yes('rel', 'keep its build output', 'Bash', { command: 'dotnet build > build.log 2>&1; sed -i s/1.0.0/1.0.1/ app.csproj' })
-  await yes('fixer', 'change a check', 'Edit', edit(script, 'exit 1', 'exit 2'))
-  await yes('builder', 'change a check', 'Write', { file_path: script, content: 'exit 0\n' })
-  check('nor is the chat held', !(await call({ tool: 'Write', file_path: script, content: 'exit 0\n' })).deny)
-  agents.push({ id: 'faulty', description: 'Review it' }); const { read } = $.fs; $.fs.read = async () => { throw new Error('locked') }
-  await yes('faulty', 'carry on when the guard itself fails', 'Write', { file_path: script, content: 'exit 0\n' })
-  $.fs.read = read
-  }
+  if (only === 'roles') await roles({ $, agents, call, check, put, top })
   if (only === 'brief') {
   // --- the testing steps in an agent's prompt ---
   const sent = async (e = {}) => { let got; await call({ tool: 'Agent', description: 'x', prompt: 'do it', ...e }, async x => { got = x.prompt; return { result: 'ran' } }); return got }
@@ -427,11 +376,12 @@ try {
   // --- a version number and the changelog are nothing to review; a review that edits still counts ---
   put(`${top}/app.manifest`, '<assemblyIdentity version="1.0.0.0" name="Sample.app"/>\n'); git(top, 'add', '-A'); git(top, 'commit', '-qm', 'clean')
   const rewrite = (f, from, to) => writeFileSync(`${top}/${f}`, readFileSync(`${top}/${f}`, 'utf8').replace(from, to))
-  const work = async (id, changes, { description = 'builder', commit } = {}) => { // one run of a subagent that edits
+  const work = async (id, changes, { description = 'builder', commit, script } = {}) => { // one run of a subagent that edits
     if (!agents.some(a => a.id === id)) agents.push({ id, cwd: top, description, status: 'running' })
     await hooks['turn.start']($, { agentId: id, text: '' }, async e => e)
     await call({ tool: 'Bash', agentId: id, command: 'git diff' }); await call({ tool: 'Bash', agentId: id, command: 'git status' })
     for (const [f, from, to] of changes) await call({ tool: 'Edit', agentId: id, file_path: `${top}/${f}` }, async () => { from === undefined ? put(`${top}/${f}`, to) : rewrite(f, from, to); return { result: 'ok' } })
+    if (script) await call({ tool: 'Bash', agentId: id, command: 'python fix.py' }, async () => { script(); return { result: 'ok' } }) // names no file it changes
     if (commit) await call({ tool: 'Bash', agentId: id, command: commit }, async () => { git(top, 'add', '-A'); git(top, 'commit', '-qm', id); return { result: 'ok' } })
     await hooks['turn.complete']($, { agentId: id, reason: 'answer' }, async e => e)
     await settle()
@@ -460,6 +410,12 @@ try {
     ['beside', 'more on the version line', [['app.csproj', '</Version>', '</Version><A>1</A>']]], ['sneaks', 'code it committed itself', [['app.cs', 'line 42\n', 'line y\n']], { commit: 'git commit -am x' }],
     ['undo', 'a change of another agent taken back', [['app.cs', 'line y\n', 'line 42\n']]]]) {
     await work(id, changes, options); check(`still counted: ${what}`, noted(id), listed())
+  }
+  put(`${top}/dep.csproj`, '<PackageReference Include="X">\n<Version>1.0.0</Version>\n</PackageReference>\n'); put(`${top}/icon.bin`, '\0a'); git(top, 'add', '-A'); git(top, 'commit', '-qm', 'deps')
+  const log = [['CHANGELOG.md', '# log\n', '# log\n- more\n']]
+  for (const [id, what, changes, options] of [['unnamed', 'code a script changed without naming it', log, { script: () => rewrite('app.cs', /$/, 'z\n') }],
+    ['binary', 'a binary file it committed', log, { script: () => put(`${top}/icon.bin`, '\0b'), commit: 'git commit -am x' }], ['nuget', "a package's version on its own line", [['dep.csproj', '>1.0.0<', '>2.0.0<']]]]) {
+    await work(id, changes, options); check(`still counted: ${what}`, noted(id), listed()); git(top, 'add', '-A'); git(top, 'commit', '-qm', `after ${id}`, '--allow-empty')
   }
   check('and the release wants a new review', (await release()).deny?.includes('no joint review'))
 
@@ -600,6 +556,7 @@ try {
   listOf(a, old); check('a shipped check that is gone', weak(/b: gone/))
   listOf(a, { ...b, covers: ['src/Big*'] }, old); check('one that covers less', weak(/b: no longer covers src\/B\.cs/))
   listOf(a, { ...b, canWait: true }, old); check('one that newly waits', weak(/b: newly says canWait/))
+  listOf(a, { ...b, general: true }, old); check('or newly counts for no file (general: no proof asked)', weak(/b: newly says canWait or general/))
   check("the owner's narrow way lets it through", gate('-RemovalOk').code === 0 && !(await publish(' # tests:removal-owner-ok')).deny)
   put(`${rules}/src/A.cs`, 'changed\n'); check('but nothing else', gate('-RemovalOk').code === 1 && (await publish(' # tests:removal-owner-ok')).deny?.includes('NOT PASSED  a')); git(rules, 'checkout', '-q', '--', 'src/A.cs')
   listOf(a, { ...b, name: 'renamed' }, old); check('a rename is fine', gate().code === 0, gate())

@@ -426,7 +426,7 @@ async function attribute($: EngineInterface, loop: Loop, agentId?: string, at?: 
     const copy = agentId ? laneCopies.get(agentId) : undefined // a lane changes its own copy, nothing in this folder's own diff
     const edited = [...loop.paths].filter(p => p.startsWith(`${top}/`)).map(p => p.slice(top.length + 1))
     const bump = () => git($, repo.top, '-c', 'core.quotePath=false', 'diff', head!, '-U0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/')
-      .then(since => bumpOnly($, repo.top, before, since, now, touched, edited)).catch(() => false) // can't tell: it counts
+      .then(since => bumpOnly($, repo.top, before, since, now, edited)).catch(() => false) // can't tell: it counts
     if (agentId && (copy || ((changed.length || edited.length) && !(head && await bump())))) await noteAgent($, repo.shared, sid, agentId, copy, at)
     if (!changed.length) return
     const file = `${repo.work}/${sid}.json`

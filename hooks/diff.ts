@@ -41,14 +41,16 @@ function isBump(h: { text: string }) {
 /**
  * True only when everything an agent changed is a version number or the changelog, so there's nothing for a joint review to read.
  * `before`: the dirty files at its start; `since`: the diff from the commit it started on to the files now, committed or not;
- * `mine`: the files it touched; `edited`: the ones it wrote to, in lower case. False whenever that can't be told.
+ * `edited`: the files it wrote to, in lower case. Every file that changed meanwhile counts, as a script needn't name what it
+ * changes. False whenever that can't be told.
  */
-export async function bumpOnly($: EngineInterface, top: string, before: Dirty, since: string | undefined, now: Dirty, mine: (f: string) => boolean, edited: string[]) {
-  if (since === undefined) return false
+export async function bumpOnly($: EngineInterface, top: string, before: Dirty, since: string | undefined, now: Dirty, edited: string[]) {
+  // a binary file has no lines to compare, and past 4 MiB the engine cuts the output: files would be missing
+  if (since === undefined || since.length > 1e6 || /^Binary files /m.test(since)) return false
   const diff = parseDiff(since)
   const files = [...new Set([...diff.keys(), ...before.keys(), ...now.keys()])]
   if (edited.some(p => !CHANGELOG.test(p) && !files.some(f => f.toLowerCase() === p))) return false // an ignored file, or one left as it was
-  for (const f of files.filter(mine)) {
+  for (const f of files) {
     if (CHANGELOG.test(f)) continue
     const was = before.get(f), hunks = diff.get(f)
     if (was && !was.hunks.some(h => h.text)) { // new or binary at its start: only size and time say whether it changed
@@ -60,6 +62,9 @@ export async function bumpOnly($: EngineInterface, top: string, before: Dirty, s
     const had = new Set(was?.hunks.map(h => h.hash)), has = new Set(hunks.map(h => h.hash))
     const changed = [...hunks.filter(h => !had.has(h.hash)), ...(was?.hunks ?? []).filter(h => !has.has(h.hash))]
     if (!hunks.length || !changed.every(isBump)) return false
+    // <Version> on its own line can also be a package's, where packages are written over several lines
+    if (/(proj|\.props|\.targets)$/i.test(f) && changed.some(h => h.text.includes('<Version>'))
+      && /<PackageReference\b[^>]*(?<!\/)>/i.test(String(await $.fs.read(`${top}/${f}`).catch(() => '')))) return false
   }
   return true
 }

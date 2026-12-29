@@ -5,8 +5,9 @@
 import type { EngineInterface, ToolCallInput } from 'claude-code'
 import { HEREDOC } from './test-time.ts'
 
-const REVIEWER = /^\s*(?!(?:fix|address|apply)\b)(?:[\w-]+\s+)?review\b/i
-const RELEASER = /^\s*(?:release|review and release)\b/i
+// "Build review gate" and "Release check fix" are builders: a verb in front, or a thing named after, makes it one
+const REVIEWER = /^\s*(?!(?:fix|address|apply|add|build|make|implement|write|update|improve|change|redesign|rework|remove|create|finish|polish)\b)(?:[\w-]+\s+)?review(?![\w-])/i
+const RELEASER = /^\s*(?:release(?![\w-])(?!\s+(?:check|gate|button|script|page|view|screen|pane|window|flow)\b)|review and release\b)/i
 const rolesOf = (description: string) => ({ reviewer: REVIEWER.test(description), releaser: RELEASER.test(description) })
 
 const CHECKS = /\/tools\/tests\/(?!.*\.md$)|\/\.claude\/checks\.json$|\/[^/]*self-?test[^/]*\.(?:cs|ps1|psm1|py|mjs|js|ts|rs|cpp|sh|lua)$/i
@@ -67,6 +68,7 @@ export async function roleGuard($: EngineInterface, e: ToolCallInput): Promise<s
     const a = e as { command?: unknown; file_path?: unknown; notebook_path?: unknown; content?: unknown; old_string?: unknown; new_string?: unknown; replace_all?: unknown }
     if (e.tool === 'Bash' || e.tool === 'PowerShell') {
       for (const part of String(a.command ?? '').replace(HEREDOC, '$3').split(/\n|;|&&|\||\{|\}/)) {
+        if (OWN.test(part.replace(/\\/g, '/'))) continue // its own temp files
         if (role.reviewer && (DESTROYS.test(part) || OVERWRITES.test(part))) return reviewNo(part.trim().slice(0, 120))
         if (role.releaser && WRITES_CODE.test(part)) return releaseNo(part.trim().slice(0, 120))
       }

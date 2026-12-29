@@ -39,7 +39,7 @@ One for a bug that isn't fixed yet is proven by failing now and on the last rele
 passing, the run says NOW PASSES.
 
 A check that shipped stays: the gate compares the list with the last release's and stops one that is gone, covers less or newly says
-canWait (renamed with the same "run" and "pass", or covering files that are no longer there, is fine). -RemovalOk, on the owner's word
+canWait or general (renamed with the same "run" and "pass", or covering files that are no longer there, is fine). -RemovalOk, on the owner's word
 only, lets that through and nothing else.
 
 The longest checks start first, going by their last run. A project that tests alone gets every free test PC that this PC can feed; when another one waits, it gives
@@ -80,16 +80,17 @@ function Get-Changed([string]$from) {
 }
 function Test-Covers($covers, [string]$file) { if ($file -eq '*') { return $true }; foreach ($c in $covers) { if ($file -like $c) { return $true } }; $false }
 function Get-Covers($check, $was) { @(@($check.covers) + @($was.covers) | Where-Object { $_ } | Select-Object -Unique) }   # covering less doesn't undo what it covered when it ran
-# What shipped stays: the files a released check covered, and that are still here, are covered by it still, and it hasn't started to wait.
+# What shipped stays: the files a released check covered, and that are still here, are covered by it still, and it hasn't started to wait
+# or to be general (which needs no proof and counts for no file).
 function Get-Weakened($released, $checks, [string[]]$files) {
     foreach ($r in $released) {
         $same = @($checks | Where-Object { $_.name -eq $r.name -or ("$($_.run)" -ceq "$($r.run)" -and "$($_.pass)" -ceq "$($r.pass)") })
-        $must = @($same | Where-Object { $r.canWait -or !$_.canWait } | ForEach-Object { $_.covers })
+        $must = @($same | Where-Object { ($r.canWait -or !$_.canWait) -and ($r.general -or !$_.general) } | ForEach-Object { $_.covers })
         if (!@($r.covers | Where-Object { $_ -notin $must })) { continue }
         $lost = @($files | Where-Object { (Test-Covers $r.covers $_) -and !(Test-Covers $must $_) })
         if (!$lost) { continue }
         $waits = !@($lost | Where-Object { !(Test-Covers @($same | ForEach-Object { $_.covers }) $_) })
-        "$($r.name): $(if (!$same) { 'gone' } elseif ($waits) { 'newly says canWait' } else { "no longer covers $(($lost | Select-Object -First 3) -join ', ')$(if ($lost.Count -gt 3) { " and $($lost.Count - 3) more" })" })"
+        "$($r.name): $(if (!$same) { 'gone' } elseif ($waits) { 'newly says canWait or general' } else { "no longer covers $(($lost | Select-Object -First 3) -join ', ')$(if ($lost.Count -gt 3) { " and $($lost.Count - 3) more" })" })"
     }
 }
 function Test-Due($covers) { !$tag -or @(Get-Changed $tag | Where-Object { Test-Covers $covers $_ }).Count -gt 0 }
