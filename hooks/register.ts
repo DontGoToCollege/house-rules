@@ -3,6 +3,7 @@ import { laneBrief, testBrief } from './agent-brief.ts'
 import { idFiles } from './id-files.ts'
 import { agentsOf, noteAgent, released, reviewDue, type Joined } from './noted-agents.ts'
 import { projectGate } from './project-check.ts'
+import { handsOffFolder, handsOffRepos, projectNudge, projectOf, setupOf, winPath, type Setup } from './setup.ts'
 import { testLaunch } from './test-launch.ts'
 import { WAIT_RULE, asksToWait } from './wait-rule.ts'; import { watched } from './stuck-watch.ts'; import { testTime, testTurn } from './test-time.ts'; import { trimOutput } from './trim-output.ts'; import { asRun } from './heredoc.ts'; import { roleGuard } from './role-guard.ts'; import { bumpOnly, fnv, parseDiff, type Dirty, type Hunk } from './diff.ts'
 
@@ -49,8 +50,6 @@ let stolen: { exe: string; at: number } | undefined
 let home: string | undefined
 
 const unquote = (s: string) => s.replace(/^["']|["']$/g, '')
-// Git Bash paths (/c/Users/...) to ones git.exe understands
-const winPath = (p: string) => p.replace(/^\/([a-zA-Z])\//, '$1:/')
 
 async function git($: EngineInterface, cwd: string, ...args: string[]) {
   const r = await $.process.run(['git', ...args], { cwd, timeoutMs: 20000 }).catch(err => { throw new Error(`git ${args.join(' ').slice(0, 60)} in ${cwd}: ${err}`) })
@@ -110,11 +109,11 @@ async function isChatsRepo($: EngineInterface, cwd: string) {
   return r.exitCode === 0 && r.stdout.trim() === 'true'
 }
 
-// `owner/name` entries in backticks on any CLAUDE.md line that says "hands-off".
-async function handsOff($: EngineInterface) {
+// `owner/name` entries in backticks on any CLAUDE.md line that says "hands-off", plus the settings file's handsOff names.
+async function handsOff($: EngineInterface, s: Setup) {
   if (!home) return []
   const md = String(await $.fs.read(`${home}/.claude/CLAUDE.md`).catch(() => ''))
-  return md.split('\n').filter(l => /hands[- ]off/i.test(l)).flatMap(l => [...l.matchAll(/`([\w.-]+\/[\w.-]+)`/g)].map(m => m[1]!))
+  return [...md.split('\n').filter(l => /hands[- ]off/i.test(l)).flatMap(l => [...l.matchAll(/`([\w.-]+\/[\w.-]+)`/g)].map(m => m[1]!)), ...(await handsOffRepos($, s))]
 }
 
 const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -124,17 +123,20 @@ async function originOf($: EngineInterface, dir: string) {
   return (await git($, dir, 'remote', 'get-url', 'origin').catch(() => undefined)) ?? '' // no such folder yet: nothing to protect
 }
 
-const handsOffDeny = (repo: string) => `house-rules blocked this: ${repo} is on the owner's hands-off list in CLAUDE.md, so it isn't changed, cloned, pushed to or released. Reading it is fine. If the owner brings it into the setup, take it off that list.`
+const handsOffDeny = (repo: string, s: Setup) => `house-rules blocked this: ${repo.replace(/^\//, '')} is on the owner's hands-off list in CLAUDE.md${s.configured ? ' or their settings file' : ''}, so it isn't changed, cloned, pushed to or released. Reading it is fine. If the owner brings it into the setup, take it off that list.`
 
 // A file edit inside a local clone of a hands-off repo.
 async function handsOffFile($: EngineInterface, path: string) {
-  const repos = await handsOff($)
+  const s = await setupOf($, home)
+  const folder = handsOffFolder(s, path)
+  if (folder) return handsOffDeny(folder, s)
+  const repos = await handsOff($, s)
   if (!repos.length) return undefined
   let dir = path.replace(/\\/g, '/').replace(/\/[^/]*$/, '')
   while (dir.includes('/') && !(await $.fs.exists(dir))) dir = dir.replace(/\/[^/]*$/, '')
   const origin = await originOf($, dir)
   const hit = repos.find(r => namesRepo(origin, r))
-  return hit ? handsOffDeny(hit) : undefined
+  return hit ? handsOffDeny(hit, s) : undefined
 }
 
 // shortcut: judges git and gh commands only; a plain shell delete or overwrite inside such a clone gets through.
@@ -144,25 +146,28 @@ async function repoGuard($: EngineInterface, raw: string) {
   if (VISIBILITY.test(command) && !command.includes(VIS_OK))
     return `house-rules blocked this: it changes who can see a repo, which needs the owner's yes. Ask through the question box, naming the repo and public or private; after a yes, re-run with \`# ${VIS_OK}\` added.`
   if (command.includes(HANDS_OK)) return undefined
-  const repos = await handsOff($)
+  const s = await setupOf($, home)
+  const repos = await handsOff($, s)
   if (!repos.length) return undefined
   const falseMatch = ` A false match? Add \`# ${HANDS_OK}\` to the command.`
   // named in the command: `owner/name`, or the bare name right after `gh repo <verb>`
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
     if (!GIT_REMOTE.test(part) && !GH_CHANGE.test(part)) continue
     const hit = repos.find(r => namesRepo(part, r) || new RegExp(`\\bgh\\s+repo\\s+\\w+\\s+["']?${reEsc(r.split('/')[1]!)}(?![\\w./-])`, 'i').test(part))
-    if (hit) return handsOffDeny(hit) + falseMatch
+    if (hit) return handsOffDeny(hit, s) + falseMatch
   }
   // or run from inside a local clone of one
   const re = GIT_CHANGE.test(command) ? GIT_CHANGE : GH_CHANGE.test(command) ? GH_CHANGE : undefined
   if (!re) return undefined
-  const origin = await originOf($, await pushDir($, command.replace(/\r?\n/g, ';'), re))
-  const hit = repos.find(r => namesRepo(origin, r))
-  return hit ? handsOffDeny(hit) + falseMatch : undefined
+  const dir = await pushDir($, command.replace(/\r?\n/g, ';'), re)
+  const origin = await originOf($, dir)
+  const hit = repos.find(r => namesRepo(origin, r)) ?? handsOffFolder(s, dir)
+  return hit ? handsOffDeny(hit, s) + falseMatch : undefined
 }
 
 // Chat sync (Sync-ClaudeChats.ps1), started so that it lets go: a sync begun as a chat closes still finishes.
 async function syncChats($: EngineInterface) {
+  if ((await setupOf($, home)).configured) return // claude-chats is the owner's own: a setup with a settings file has none
   const env = await $.process.hookEnv()
   await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
     "Start-Process powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + [char]34 + $env:CHATS_SYNC + [char]34)"],
@@ -179,7 +184,7 @@ async function isAway($: EngineInterface) {
 // One watcher per session reports each foreground change, so no tool call waits on it.
 async function watchForeground($: EngineInterface) {
   const env = await $.process.hookEnv()
-  const projects = `${home}/Music/Claude/Projects/`.toLowerCase()
+  const projects = `${(await setupOf($, home)).projects}/`.toLowerCase()
   const argv = ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', `${env.CLAUDE_PLUGIN_ROOT}/hooks/fg-watch.ps1`, env.CLAUDE_PID ?? '0']
   let buf = ''
@@ -204,35 +209,9 @@ async function focusWarning($: EngineInterface, ran: ToolCallResult): Promise<To
   return { ...ran, context: [...(ran.context ?? []), `house-rules: the foreground window moved to ${s.exe} (a project app) during or just after your last command, so it most likely took the owner's focus: what they type now goes there. Send nothing to that window and don't activate it again; drive the app through its test mode instead (pc-testing skill, "Background test mode"). If the owner switched to it themselves, ignore this.`] }
 }
 
-// --- a chat outside every project folder (opt-in tracking) -----------------
-// Such a chat isn't synced or flagged for backup. On its first prompt Claude gets the project names so it can join
-// an existing one, or ask the owner (question box) before turning new project work into a project.
+// --- a chat outside every project folder: what it is told is projectNudge, in setup.ts ---
 const HUMAN = ['composer', 'sdk', 'bridge']
 let projectNudged = false
-
-function projectOf(cwd: string, projects: string) {
-  const path = winPath(cwd.replace(/\\/g, '/')).toLowerCase()
-  return path.startsWith(`${projects.toLowerCase()}/`) ? path.slice(projects.length + 1).split('/')[0] || undefined : undefined
-}
-
-async function folderNames($: EngineInterface, dir: string) {
-  const entries = await $.fs.list(dir).catch(() => [])
-  return entries.filter(e => e.kind === 'dir' && !e.name.startsWith('.') && !e.name.startsWith('_')).map(e => e.name)
-}
-
-async function projectNudge($: EngineInterface) {
-  if (!home) return undefined
-  const projects = `${home}/Music/Claude/Projects`
-  if (projectOf(await $.session.cwd(), projects) !== undefined) return undefined
-  // Folders here, plus projects whose chats come from other computers (claude-chats keeps one folder per project).
-  const names = [...new Set([...(await folderNames($, projects)), ...(await folderNames($, `${home}/.claude/claude-chats`))])].sort()
-  return [
-    `house-rules: this chat isn't in a project folder (Projects\\<Project>), so it isn't tracked: its chats don't sync through claude-chats and the band doesn't flag its GitHub backup. That's right for one-off questions, troubleshooting and personal things: say nothing about it then.`,
-    `Existing projects: ${names.join(', ')}.`,
-    `If this request is work on one of them, move the session into its folder with change_directory (gh repo clone it into Projects first if it isn't on this computer and isn't hands-off).`,
-    `If it matches none but looks like real project work the owner will come back to (an app, script, mod, site or tool being built or kept up), ask once through the question box whether to make it a project. Only on a yes: agree a folder name with the owner that isn't a hands-off repo (the rules list them, such as AutoHotkey; never clone, touch or reuse those), follow the new-project skill, and move the session into the new folder; from then on its chats sync and the band tracks its backup. On a no, or no answer, carry on here and don't ask again in this chat.`,
-  ].join('\n')
-}
 
 // Status line: project · last release (+unreleased) · unpushed · uncommitted
 async function refresh($: EngineInterface) {
@@ -318,7 +297,7 @@ function refreshed(files: Files, now: Dirty): Files {
 async function projectRepo($: EngineInterface, cwd: string): Promise<Repo | undefined> {
   if (!home) return undefined
   const [top, gitDir, common] = (await git($, cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'))?.split('\n') ?? []
-  if (!top || !gitDir || !common || projectOf(top, `${home}/Music/Claude/Projects`) === undefined) return undefined
+  if (!top || !gitDir || !common || projectOf(top, (await setupOf($, home)).projects) === undefined) return undefined
   return { top, work: `${gitDir}/claude-work`, shared: `${common}/claude-work` }
 }
 
@@ -700,7 +679,7 @@ export const register: Register = on => {
     if (e.tool !== 'Bash' && e.tool !== 'PowerShell') return subNudge(await focusWarning($, await next(e)))
     const command = String((e as { command?: unknown }).command ?? '')
     if (FAKE_INPUT.test(command) && !command.includes(INPUT_OK) && !(await isAway($))) return { deny: INPUT_DENY }
-    const guarded = (await repoGuard($, command)) ?? (await testLaunch($, command, lane ?? await $.session.cwd(), `${home}/Music/Claude/Projects`, !!e.agentId, e.tool === 'PowerShell'))
+    const guarded = (await repoGuard($, command)) ?? (await testLaunch($, command, lane ?? await $.session.cwd(), (await setupOf($, home)).projects, !!e.agentId, e.tool === 'PowerShell'))
     if (guarded) return { deny: guarded }
     if (PUSH.test(command) && !command.includes(PUSH_OK)) {
       const reason = await pushCheck($, command)
@@ -738,7 +717,7 @@ export const register: Register = on => {
     }
     if (projectNudged || e.command || e.isMeta || !HUMAN.includes(e.origin.kind)) return next(e)
     projectNudged = true
-    const line = await projectNudge($).catch(() => undefined)
+    const line = await projectNudge($, home).catch(() => undefined)
     return next(line ? { ...e, context: [...(e.context ?? []), line] } : e)
   })
 

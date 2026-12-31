@@ -1,5 +1,6 @@
 import type { EngineInterface, ToolCallInput } from 'claude-code'
 import { roleBrief } from './role-guard.ts'
+import { setupOf } from './setup.ts'
 
 // --- what house-rules writes into an agent's prompt, so it doesn't depend on the chat remembering to ---
 
@@ -27,12 +28,13 @@ export async function testBrief($: EngineInterface, e: ToolCallInput, home: stri
   const prompt = a.prompt ?? '', lane = a.isolation === 'worktree'
   if (READ_ONLY.includes(a.subagent_type ?? '') || prompt.includes(MARK)) return e
   // The projects the prompt names by path decide; a prompt that names none, and a lane (it works on a copy of this folder): the chat's own.
-  const projects = `${home}/Music/Claude/Projects`
+  const { projects } = await setupOf($, home)
   let folders: string[] = []
   if (home && !lane) {
     const text = slashes(prompt).toLowerCase()
     const names = (await $.fs.list(projects).catch(() => [])).filter(d => d.kind === 'dir').map(d => d.name)
-    folders = names.filter(n => new RegExp(`projects/${n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(text)).map(n => `${projects}/${n}`)
+    const escaped = (s: string) => s.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    folders = names.filter(n => new RegExp(`${escaped(projects.split('/').at(-1)!)}/${escaped(n)}(?![\\w-])`).test(text)).map(n => `${projects}/${n}`)
   }
   if (!folders.length) {
     const cwd = slashes(await $.session.cwd())

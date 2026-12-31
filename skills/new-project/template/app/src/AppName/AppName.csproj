@@ -5,7 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <Version>0.1.0</Version>
-    <Authors>DontGoToCollege</Authors>
+    <Authors>AppOwner</Authors>
     <Product>AppName</Product>
     <Description>AppDescription</Description>
     <ImplicitUsings>enable</ImplicitUsings>

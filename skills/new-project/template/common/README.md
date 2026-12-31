@@ -4,7 +4,7 @@ AppDescription
 
 ## Download
 
-Get the latest version from the [Releases page](https://github.com/DontGoToCollege/AppName/releases). FILL-IN: whether anything needs installing.
+Get the latest version from the [Releases page](https://github.com/AppOwner/AppName/releases). FILL-IN: whether anything needs installing.
 
 ## How to use it
 

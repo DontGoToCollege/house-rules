@@ -33,12 +33,28 @@ A false match can be let through by adding `# push-check:ok`, `# hands-off-check
 
 ## Install
 
-In Claude Code:
+Fork this repo (then nothing changes unless you change it), or add it as it is. In Claude Code, with your own account name or `DontGoToCollege`:
 
 ```
-/plugin marketplace add DontGoToCollege/house-rules
+/plugin marketplace add <account>/house-rules
 /plugin install house-rules@house-rules
 ```
+
+The [Claude starter kit](https://github.com/DontGoToCollege/claude-starter-kit)'s `Add-Upgrades.cmd` does all of this for you.
+
+## Your folder, your account
+
+The text above describes the author's setup. Yours is read from `~/.claude/house-rules.json`, or, if you used the starter kit, from its `~/.claude/claude-rules/settings.json`:
+
+```json
+{ "projectsFolder": "~\\Claude Projects", "newRepos": "private", "handsOff": ["Taxes"] }
+```
+
+- `projectsFolder`: wherever this page says `Music\Claude\Projects`, it means this folder. `~` is your user folder.
+- `newRepos`: `private` or `public`, for the repos of new projects.
+- `handsOff`: names of your repos and project folders Claude must leave alone.
+
+New projects are made under the GitHub account `gh` is signed in as. With either file present, chat sync is off. Without either, you get the author's folder (`Music\Claude\Projects`), so make one.
 
 ## License
 

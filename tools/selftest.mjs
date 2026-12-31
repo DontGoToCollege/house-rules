@@ -12,8 +12,9 @@ import { register } from '../hooks/register.ts'
 import { testsIn } from '../hooks/test-time.ts'
 import { isBuild } from '../hooks/trim-output.ts'
 import { roles } from './selftest-roles.mjs'
+import { friend } from './selftest-friend.mjs'
 
-const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim', 'roles', 'shipped'], only = process.argv[2]
+const PARTS = ['talk', 'lanes', 'overlap', 'projects', 'list', 'brief', 'proof', 'known', 'copy', 'holes', 'pcs', 'pcs-odd', 'trim', 'roles', 'shipped', 'friend'], only = process.argv[2]
 if (!only) {
   const codes = await Promise.all(PARTS.map(p => new Promise(done => {
     let out = ''; const run = spawn(process.execPath, [fileURLToPath(import.meta.url), p])
@@ -208,6 +209,7 @@ try {
     check(`${want ? 'a' : 'no'} build: ${command}`, isBuild(command) === want)
   }
   if (only === 'roles') await roles({ $, agents, call, check, put, top })
+  if (only === 'friend') await friend({ $, check, put, git, home, top, plugin })
   if (only === 'brief') {
   // --- the testing steps in an agent's prompt ---
   const sent = async (e = {}) => { let got; await call({ tool: 'Agent', description: 'x', prompt: 'do it', ...e }, async x => { got = x.prompt; return { result: 'ran' } }); return got }
