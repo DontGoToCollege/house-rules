@@ -17,11 +17,13 @@ export async function setupOf($: EngineInterface, home: string | undefined): Pro
       if (read && typeof read === 'object') { json = read; break }
     } catch { /* the next file, else the defaults */ }
   }
-  const folder = String(json.projectsFolder ?? '').trim().replace(/\\/g, '/').replace(/^~(?=\/|$)/, home ?? '~').replace(/\/+$/, '')
+  const folder = winPath(String(json.projectsFolder ?? '').trim().replace(/\\/g, '/').replace(/^~(?=\/|$)/, home ?? '~')).replace(/(?!^)\/{2,}/g, '/').replace(/\/+$/, '')
+  // A full path below a drive, and never the user folder or one holding it: every folder in there would count as a project.
+  const usable = /^([A-Za-z]:\/|\/)./.test(folder) && !/\/\.\.?(\/|$)/.test(folder) && !`${home}/`.toLowerCase().startsWith(`${folder.toLowerCase()}/`)
   return {
-    projects: /^([A-Za-z]:|\/)/.test(folder) ? folder : `${home}/Music/Claude/Projects`,
+    projects: usable ? folder : `${home}/Music/Claude/Projects`,
     configured,
-    handsOff: [json.handsOff ?? []].flat().filter((n): n is string => typeof n === 'string' && !!n.trim()).map(n => n.trim()),
+    handsOff: [json.handsOff ?? []].flat().filter((n): n is string => typeof n === 'string').map(n => n.trim().replace(/^[\\/]+|[\\/]+$/g, '')).filter(Boolean),
     owner: typeof json.owner === 'string' ? json.owner : '',
   }
 }

@@ -112,6 +112,21 @@ export async function friend({ $, check, put, git, home, top, plugin }) {
     check(`settings file ${name}: still no chat sync`, synced === 0, synced)
     rmSync(own, { recursive: true })
   }
+  // --- a folder that would make far too much a project is not taken ---
+  const usual = `${home}/Music/Claude/Projects`, up = home.slice(0, home.lastIndexOf('/'))
+  const { setupOf } = await import('../hooks/setup.ts')
+  for (const f of ['~', '~\\', home, `${up}`, `${home.replace(/\//g, '//')}`, 'C:\\', 'C:', 'C:Code', '~\\..', '~/x/../..', '/', '\\\\']) {
+    put(own, JSON.stringify({ projectsFolder: f }))
+    const got = (await setupOf($, home)).projects
+    check(`projectsFolder ${JSON.stringify(f)}: the default folder`, got === usual, got)
+  }
+  for (const [f, want] of [['D:\\Code\\', 'D:/Code'], ['~\\Music', `${home}/Music`], ['/d/Code', 'd:/Code']]) {
+    put(own, JSON.stringify({ projectsFolder: f, handsOff: ['Taxes\\', '/', ''] }))
+    const got = await setupOf($, home)
+    check(`projectsFolder ${JSON.stringify(f)} is taken, odd hands-off names are cleaned`, got.projects === want && got.handsOff.join() === 'Taxes', got)
+  }
+  rmSync(own)
+
   put(own, '{ not json'); put(kit, settings); here = outside
   check('a broken house-rules.json falls back to the kit settings', (await (await load()).say('hi')).includes('Existing projects: Lantern, Taxes.'))
   rmSync(own); rmSync(kit)
@@ -133,5 +148,14 @@ export async function friend({ $, check, put, git, home, top, plugin }) {
   check("a friend's goes in their folder", existsSync(`${widget}/LICENSE`), made.stdout + made.stderr)
   const text = existsSync(widget) ? all(widget) : ''
   check('in their name, with nothing of the owner\'s', /Copyright \(c\) \d{4} pal/.test(text) && text.includes('github.com/pal/Widget') && !text.includes('DontGoToCollege'), text.slice(0, 200))
+  put(kit, '{"projectsFolder": "~"}')
+  const wide = make('pal', 'Wide')
+  check('their whole user folder is not taken for a new project either', existsSync(`${home}/Music/Claude/Projects/Wide/LICENSE`) && !existsSync(`${home}/Wide`), wide.stdout + wide.stderr)
+  put(`${stubs}/gh.cmd`, '@if "%1"=="api" exit /b 1\r\n@echo pal\r\n')
+  const env = { ...process.env, USERPROFILE: home.replace(/\//g, '\\') }
+  const key = Object.keys(env).find(k => k.toLowerCase() === 'path')
+  env[key] = `${stubs.replace(/\//g, '\\')};${env[key]}`
+  const offline = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', `${plugin}/skills/new-project/New-Project.ps1`, '-Name', 'Offline', '-Description', 'd'], { encoding: 'utf8', env })
+  check('a new project is still made when GitHub cannot be reached', existsSync(`${home}/Music/Claude/Projects/Offline/LICENSE`), offline.stdout + offline.stderr)
   rmSync(kit)
 }

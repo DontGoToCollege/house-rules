@@ -20,10 +20,11 @@ if (-not $Into) {
         try { $settings = [IO.File]::ReadAllText("$env:USERPROFILE\.claude\$f") | ConvertFrom-Json } catch { continue }
         if ($settings) { break }
     }
-    $Into = "$($settings.projectsFolder)".Trim() -replace '^~(?=[\\/]|$)', $env:USERPROFILE
-    if ($Into -notmatch '^([A-Za-z]:|[\\/])') { $Into = "$env:USERPROFILE\Music\Claude\Projects" }
+    $Into = ("$($settings.projectsFolder)".Trim() -replace '^~(?=[\\/]|$)', $env:USERPROFILE -replace '\\', '/' -replace '^/([A-Za-z])/', '$1:/' -replace '(?<!^)/{2,}', '/').TrimEnd('/')
+    if ($Into -notmatch '^([A-Za-z]:/|/).' -or $Into -match '/\.\.?(/|$)' -or "$($env:USERPROFILE -replace '\\', '/')/".StartsWith("$Into/", [StringComparison]::OrdinalIgnoreCase)) { $Into = "$env:USERPROFILE\Music\Claude\Projects" }
 }
-$owner = & { $ErrorActionPreference = 'Continue'; gh api user --jq .login 2>$null }
+# offline, gh still knows from its own config who is signed in
+$owner = & { $ErrorActionPreference = 'Continue'; $n = gh api user --jq .login 2>$null; if ($LASTEXITCODE) { $n = gh config get -h github.com user 2>$null }; $n }
 if ($LASTEXITCODE -or -not $owner) { throw "Couldn't read your GitHub account: sign in with 'gh auth login' and run this again." }
 $to = Join-Path $Into $Name
 if (Test-Path $to) { throw "$to already exists." }
