@@ -32,7 +32,6 @@ let failed = 0, passed = 0
 const check = (name, ok, got) => { if (ok) passed++; else { failed++; console.log(`FAIL ${name}${got === undefined ? '' : `: ${JSON.stringify(got)?.slice(0, 400)}`}`) } }
 const git = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const put = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
-
 // --- the faked engine ---
 const agents = [], said = []
 let clock = 0, tick
